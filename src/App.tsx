@@ -12,6 +12,9 @@ import {
   Sparkles,
   Usb,
   RotateCcw,
+  Sliders,
+  FolderDown,
+  FolderUp,
 } from 'lucide-react'
 import {
   BANKS,
@@ -20,6 +23,9 @@ import {
   PAD_KEYS,
   type AppMode,
   type BankId,
+  type MixerChannelId,
+  type MixerChannelState,
+  type MixerState,
   type PadData,
   type PatternData,
   type PerformFxId,
@@ -55,6 +61,8 @@ import {
   clearAllCustomPadAudio,
   clearSessionState,
   deleteCustomPadAudio,
+  exportKolaProjectFile,
+  importKolaProjectFile,
   loadAllCustomPadAudio,
   loadSessionState,
   saveCustomPadAudio,
@@ -64,9 +72,30 @@ import {
 import { SamplerView } from './components/SamplerView'
 import { SynthView } from './components/SynthView'
 import { SequencerView } from './components/SequencerView'
+import { MixerView } from './components/MixerView'
 import { PerformView } from './components/PerformView'
 import { OledVisualizer } from './components/OledVisualizer'
 import { MidiLearnModal, type MidiTargetId } from './components/MidiLearnModal'
+
+const DEFAULT_MIXER_CHANNEL: MixerChannelState = {
+  volume: 0,
+  pan: 0,
+  mute: false,
+  solo: false,
+  eqLow: 0,
+  eqMid: 0,
+  eqHigh: 0,
+  reverbSend: 0,
+  delaySend: 0,
+}
+
+const INITIAL_MIXER: MixerState = {
+  A: { ...DEFAULT_MIXER_CHANNEL },
+  B: { ...DEFAULT_MIXER_CHANNEL },
+  C: { ...DEFAULT_MIXER_CHANNEL },
+  D: { ...DEFAULT_MIXER_CHANNEL },
+  synth: { ...DEFAULT_MIXER_CHANNEL },
+}
 
 const INITIAL_FX: PerformFxState = {
   stutter: { amount: 0, hold: false },
@@ -150,12 +179,25 @@ export function App() {
   const [activeNotes, setActiveNotes] = useState<Set<string>>(() => new Set())
   const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D12')
 
-  // Strudel Mini-Notation Live Coding State
+  // Strudel Multi-Lane Live Coding State (Lane A + Lane B)
   const [strudelCode, setStrudelCode] = useState<string>(
     () => initialSaved.current?.strudelCode ?? STRUDEL_PRESETS[0].code
   )
+  const [strudelCodeB, setStrudelCodeB] = useState<string>(
+    () => initialSaved.current?.strudelCodeB ?? STRUDEL_PRESETS[1].code
+  )
+  const [strudelEnabledA, setStrudelEnabledA] = useState<boolean>(true)
+  const [strudelEnabledB, setStrudelEnabledB] = useState<boolean>(
+    () => initialSaved.current?.strudelEnabledB ?? false
+  )
   const [isStrudelRunning, setIsStrudelRunning] = useState<boolean>(false)
   const [strudelStep, setStrudelStep] = useState<number>(0)
+
+  // Bus Mixer State
+  const [mixer, setMixer] = useState<MixerState>(
+    () => initialSaved.current?.mixer ?? structuredClone(INITIAL_MIXER)
+  )
+  const projectImportRef = useRef<HTMLInputElement | null>(null)
 
   // Sequencer, Song Chain & Transport State
   const [patterns, setPatterns] = useState<PatternData[]>(
@@ -245,10 +287,11 @@ export function App() {
     if (!audioEngine.isReady()) {
       await audioEngine.ensureStarted(synthParamsRef.current)
       audioEngine.applyPerformFx(fxState)
+      audioEngine.applyMixerState(mixer)
       audioEngine.setMasterVolume(masterVol)
       setAudioStarted(true)
     }
-  }, [fxState, masterVol])
+  }, [fxState, mixer, masterVol])
 
   // Load shared SynthLib patch from ?patch=... URL parameter on startup
   useEffect(() => {
@@ -402,6 +445,9 @@ export function App() {
         patterns,
         synthParams,
         strudelCode,
+        strudelCodeB,
+        strudelEnabledB,
+        mixer,
         padOverrides,
       })
     }, 800)
@@ -416,6 +462,9 @@ export function App() {
     patterns,
     synthParams,
     strudelCode,
+    strudelCodeB,
+    strudelEnabledB,
+    mixer,
     pads,
   ])
 
@@ -428,12 +477,26 @@ export function App() {
   // Keep Strudel live coder locked to BPM changes while running
   useEffect(() => {
     if (!isStrudelRunning) return
-    audioEngine.startStrudelLoop(strudelCode, bpm, (step) => setStrudelStep(step))
+    audioEngine.startStrudelLoop(
+      strudelCode,
+      bpm,
+      (step) => setStrudelStep(step),
+      strudelCodeB,
+      strudelEnabledA,
+      strudelEnabledB
+    )
     return () => {
       audioEngine.stopStrudelLoop()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bpm])
+
+  // Sync Mixer Buses & Aux Sends
+  useEffect(() => {
+    if (audioEngine.isReady()) {
+      audioEngine.applyMixerState(mixer)
+    }
+  }, [mixer])
 
   // Sync synth parameters
   useEffect(() => {
@@ -952,11 +1015,38 @@ export function App() {
     [showToast]
   )
 
-  // Strudel Live Coding Run / Stop & 1-Bar Bounce to Pad
-  const handleChangeStrudelCode = useCallback((code: string) => {
-    setStrudelCode(code)
-    audioEngine.updateStrudelCode(code)
-  }, [])
+  // Strudel Multi-Lane Live Coding Run / Stop & 1-Bar Bounce to Pad
+  const handleChangeStrudelCode = useCallback(
+    (code: string) => {
+      setStrudelCode(code)
+      audioEngine.updateStrudelCode(code, strudelCodeB, strudelEnabledA, strudelEnabledB)
+    },
+    [strudelCodeB, strudelEnabledA, strudelEnabledB]
+  )
+
+  const handleChangeStrudelCodeB = useCallback(
+    (codeB: string) => {
+      setStrudelCodeB(codeB)
+      audioEngine.updateStrudelCode(strudelCode, codeB, strudelEnabledA, strudelEnabledB)
+    },
+    [strudelCode, strudelEnabledA, strudelEnabledB]
+  )
+
+  const handleToggleStrudelLaneA = useCallback(() => {
+    setStrudelEnabledA((prev) => {
+      const next = !prev
+      audioEngine.updateStrudelCode(strudelCode, strudelCodeB, next, strudelEnabledB)
+      return next
+    })
+  }, [strudelCode, strudelCodeB, strudelEnabledB])
+
+  const handleToggleStrudelLaneB = useCallback(() => {
+    setStrudelEnabledB((prev) => {
+      const next = !prev
+      audioEngine.updateStrudelCode(strudelCode, strudelCodeB, strudelEnabledA, next)
+      return next
+    })
+  }, [strudelCode, strudelCodeB, strudelEnabledA])
 
   const handleToggleStrudelRun = useCallback(async () => {
     await bootAudio()
@@ -966,11 +1056,18 @@ export function App() {
       setStrudelStep(0)
     } else {
       setIsStrudelRunning(true)
-      audioEngine.startStrudelLoop(strudelCode, bpm, (step) => {
-        setStrudelStep(step)
-      })
+      audioEngine.startStrudelLoop(
+        strudelCode,
+        bpm,
+        (step) => {
+          setStrudelStep(step)
+        },
+        strudelCodeB,
+        strudelEnabledA,
+        strudelEnabledB
+      )
     }
-  }, [bootAudio, isStrudelRunning, strudelCode, bpm])
+  }, [bootAudio, isStrudelRunning, strudelCode, strudelCodeB, strudelEnabledA, strudelEnabledB, bpm])
 
   const handleBounceStrudelToPad = useCallback(async () => {
     await bootAudio()
@@ -982,7 +1079,14 @@ export function App() {
     await audioEngine.startResample('synth')
     if (!wasRunning) {
       setIsStrudelRunning(true)
-      audioEngine.startStrudelLoop(strudelCode, bpm, (step) => setStrudelStep(step))
+      audioEngine.startStrudelLoop(
+        strudelCode,
+        bpm,
+        (step) => setStrudelStep(step),
+        strudelCodeB,
+        strudelEnabledA,
+        strudelEnabledB
+      )
     }
 
     window.setTimeout(async () => {
@@ -1000,22 +1104,38 @@ export function App() {
         showToast(`Bounced 1-bar Strudel synth loop into pad ${dest} (LOOP)`)
       }
     }, Math.round(barMs + 60))
-  }, [bootAudio, captureTargetPadId, isStrudelRunning, bpm, strudelCode, assignBufferToPad, showToast])
+  }, [
+    bootAudio,
+    captureTargetPadId,
+    isStrudelRunning,
+    bpm,
+    strudelCode,
+    strudelCodeB,
+    strudelEnabledA,
+    strudelEnabledB,
+    assignBufferToPad,
+    showToast,
+  ])
 
   const handleExportStrudelToSeq = useCallback(() => {
-    const slots = compileStrudelPattern(strudelCode, 0, 16)
     const events: PatternData['synthNotes'] = []
-    slots.forEach((slot, step) => {
-      slot.notes.forEach((note, idx) => {
-        events.push({
-          id: `strudel-${step}-${idx}-${Date.now()}`,
-          step,
-          note,
-          durationSteps: Math.max(1, slot.durationSteps),
-          velocity: slot.velocity,
+    const collect = (code: string, tag: string) => {
+      const slots = compileStrudelPattern(code, 0, 16)
+      slots.forEach((slot, step) => {
+        slot.notes.forEach((note, idx) => {
+          events.push({
+            id: `strudel-${tag}-${step}-${idx}-${Date.now()}`,
+            step,
+            note,
+            durationSteps: Math.max(1, slot.durationSteps),
+            velocity: slot.velocity,
+          })
         })
       })
-    })
+    }
+    if (strudelEnabledA && strudelCode.trim()) collect(strudelCode, 'a')
+    if (strudelEnabledB && strudelCodeB.trim()) collect(strudelCodeB, 'b')
+
     setPatterns((prev) =>
       prev.map((pat, i) =>
         i === activePatternIndex ? { ...pat, synthNotes: events } : pat
@@ -1023,7 +1143,7 @@ export function App() {
     )
     setMode('sequence')
     showToast(`Exported ${events.length} Strudel note${events.length === 1 ? '' : 's'} into Pattern P${activePatternIndex + 1} Synth Roll!`)
-  }, [strudelCode, activePatternIndex, showToast])
+  }, [strudelCode, strudelCodeB, strudelEnabledA, strudelEnabledB, activePatternIndex, showToast])
 
   // 1-Click Bounce 6 Diatonic Chords -> Pads D10..D15 (D11-D16)
   const handleBounceChordBankToPads = useCallback(async () => {
@@ -1184,6 +1304,74 @@ export function App() {
     window.location.reload()
   }, [])
 
+  const handleExportKolaProject = useCallback(async () => {
+    const padOverrides: Record<string, SavedPadOverride> = {}
+    padsRef.current.forEach((p) => {
+      if (!p.hasSample) return
+      padOverrides[p.id] = {
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        trimStart: p.trimStart,
+        trimEnd: p.trimEnd,
+        pitch: p.pitch,
+        volume: p.volume,
+        pan: p.pan,
+        tone: p.tone,
+        attack: p.attack,
+        release: p.release,
+        reverse: p.reverse,
+        playMode: p.playMode,
+        chokeGroup: p.chokeGroup,
+        bpmSync: p.bpmSync,
+        originalBpm: p.originalBpm,
+      }
+    })
+    await exportKolaProjectFile({
+      version: 1,
+      savedAt: Date.now(),
+      bpm,
+      swing,
+      activePatternIndex,
+      songModeEnabled,
+      songChain,
+      patterns,
+      synthParams,
+      strudelCode,
+      strudelCodeB,
+      strudelEnabledB,
+      mixer,
+      padOverrides,
+    })
+    showToast(`Exported kola-tone-project-${bpm}bpm.kola.json!`)
+  }, [
+    bpm,
+    swing,
+    activePatternIndex,
+    songModeEnabled,
+    songChain,
+    patterns,
+    synthParams,
+    strudelCode,
+    strudelCodeB,
+    strudelEnabledB,
+    mixer,
+    showToast,
+  ])
+
+  const handleImportKolaProject = useCallback(
+    async (file: File) => {
+      try {
+        await importKolaProjectFile(file)
+        showToast('Imported .kola.json project — reloading studio...')
+        window.setTimeout(() => window.location.reload(), 400)
+      } catch {
+        showToast('Invalid .kola.json project file.')
+      }
+    },
+    [showToast]
+  )
+
   // Load Demo Beat (sets BPM, swing, synth preset, pattern, and starts playback!)
   const handleLoadDemoBeat = useCallback(
     async (demoIndex: number) => {
@@ -1248,8 +1436,8 @@ export function App() {
     }
   }
 
-  // Sequencer step edits
-  const handleTogglePadStep = (padId: string, step: number) => {
+  // Sequencer step edits (with per-step velocity & note gate duration)
+  const handleTogglePadStep = (padId: string, step: number, velocity = 0.88) => {
     setPatterns((prev) =>
       prev.map((pat, i) => {
         if (i !== activePatternIndex) return pat
@@ -1263,13 +1451,23 @@ export function App() {
         while (existing.length < pat.length) {
           existing.push({ active: false, velocity: 0.85, pitchOffset: 0 })
         }
-        existing[step] = { ...existing[step], active: !existing[step].active }
+        const wasActive = existing[step].active
+        existing[step] = {
+          ...existing[step],
+          active: !wasActive,
+          velocity: !wasActive ? velocity : existing[step].velocity,
+        }
         return { ...pat, padSteps: { ...pat.padSteps, [padId]: existing } }
       })
     )
   }
 
-  const handleToggleSynthNote = (step: number, note: string) => {
+  const handleToggleSynthNote = (
+    step: number,
+    note: string,
+    durationSteps = 2,
+    velocity = 0.88
+  ) => {
     setPatterns((prev) =>
       prev.map((pat, i) => {
         if (i !== activePatternIndex) return pat
@@ -1288,8 +1486,8 @@ export function App() {
               id: `${step}-${note}-${Date.now()}`,
               step,
               note,
-              durationSteps: 2,
-              velocity: 0.88,
+              durationSteps,
+              velocity,
             },
           ],
         }
@@ -1567,13 +1765,14 @@ export function App() {
             </div>
           </div>
 
-          {/* Koala-inspired 4 Primary Workstation Tabs */}
-          <nav className="flex items-center gap-1 rounded-xl bg-[#11100F] p-1 ring-1 ring-white/5">
+          {/* Koala-inspired 5 Primary Workstation Tabs */}
+          <nav className="flex flex-wrap items-center gap-1 rounded-xl bg-[#11100F] p-1 ring-1 ring-white/5">
             {(
               [
                 { id: 'sample', label: 'SAMPLE', icon: Grid2x2, color: '#FF4D2E' },
                 { id: 'synth', label: 'SYNTH', icon: AudioWaveform, color: '#FFB020' },
                 { id: 'sequence', label: 'SEQUENCE', icon: ListMusic, color: '#2CEAA3' },
+                { id: 'mix', label: 'MIX', icon: Sliders, color: '#A855F7' },
                 { id: 'perform', label: 'PERFORM', icon: SlidersHorizontal, color: '#3B82F6' },
               ] as const
             ).map((tab) => {
@@ -1679,6 +1878,35 @@ export function App() {
 
             <button
               type="button"
+              onClick={handleExportKolaProject}
+              className="rounded-xl bg-[#252220] p-2 text-[#9C9489] transition hover:text-[#2CEAA3]"
+              title="Export complete .kola.json project bundle"
+            >
+              <FolderDown className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => projectImportRef.current?.click()}
+              className="rounded-xl bg-[#252220] p-2 text-[#9C9489] transition hover:text-[#FFB020]"
+              title="Import .kola.json project bundle"
+            >
+              <FolderUp className="h-3.5 w-3.5" />
+            </button>
+            <input
+              ref={projectImportRef}
+              type="file"
+              accept=".json,.kola.json,application/json"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) void handleImportKolaProject(file)
+                e.target.value = ''
+              }}
+              className="hidden"
+            />
+
+            <button
+              type="button"
               onClick={handleResetProject}
               className="rounded-xl bg-[#252220] p-2 text-[#9C9489] transition hover:bg-red-500/20 hover:text-red-300"
               title="Reset saved session to factory defaults"
@@ -1774,6 +2002,12 @@ export function App() {
               onBounceChordBankToPads={handleBounceChordBankToPads}
               strudelCode={strudelCode}
               onChangeStrudelCode={handleChangeStrudelCode}
+              strudelCodeB={strudelCodeB}
+              onChangeStrudelCodeB={handleChangeStrudelCodeB}
+              strudelEnabledA={strudelEnabledA}
+              onToggleStrudelLaneA={handleToggleStrudelLaneA}
+              strudelEnabledB={strudelEnabledB}
+              onToggleStrudelLaneB={handleToggleStrudelLaneB}
               isStrudelRunning={isStrudelRunning}
               strudelStep={strudelStep}
               onToggleStrudelRun={handleToggleStrudelRun}
@@ -1846,6 +2080,29 @@ export function App() {
               onClearSongChain={() => setSongChain([])}
               isExportingWav={isExportingWav}
               onExportMasterWav={handleExportMasterWav}
+            />
+          )}
+
+          {mode === 'mix' && (
+            <MixerView
+              mixer={mixer}
+              onUpdateChannel={(id: MixerChannelId, patch: Partial<MixerChannelState>) =>
+                setMixer((prev) => ({
+                  ...prev,
+                  [id]: { ...prev[id], ...patch },
+                }))
+              }
+              onResetMixer={() => {
+                setMixer(structuredClone(INITIAL_MIXER))
+                showToast('Reset Mixer EQ, pan, sends, and levels')
+              }}
+              masterVol={masterVol}
+              onChangeMasterVol={setMasterVol}
+              activeBank={activeBank}
+              onChangeBank={setActiveBank}
+              pads={pads}
+              onUpdatePad={handleUpdatePad}
+              onAuditionPad={(pad) => handlePadDown(pad)}
             />
           )}
 

@@ -70,9 +70,15 @@ interface SynthViewProps {
   onToggleSynthRecordToPad: () => void
   onQuickBounceChordToPad: () => void
   onBounceChordBankToPads: () => void
-  // Strudel Live Coding Engine
+  // Strudel Multi-Lane Live Coding Engine
   strudelCode: string
   onChangeStrudelCode: (code: string) => void
+  strudelCodeB: string
+  onChangeStrudelCodeB: (code: string) => void
+  strudelEnabledA: boolean
+  onToggleStrudelLaneA: () => void
+  strudelEnabledB: boolean
+  onToggleStrudelLaneB: () => void
   isStrudelRunning: boolean
   strudelStep: number
   onToggleStrudelRun: () => void
@@ -134,6 +140,12 @@ export const SynthView: React.FC<SynthViewProps> = ({
   onBounceChordBankToPads,
   strudelCode,
   onChangeStrudelCode,
+  strudelCodeB,
+  onChangeStrudelCodeB,
+  strudelEnabledA,
+  onToggleStrudelLaneA,
+  strudelEnabledB,
+  onToggleStrudelLaneB,
   isStrudelRunning,
   strudelStep,
   onToggleStrudelRun,
@@ -1157,6 +1169,117 @@ export const SynthView: React.FC<SynthViewProps> = ({
             <OledVisualizer height={36} accent="#FFB020" compact />
           </div>
         </div>
+
+        {/* MODULAR SYNTH FX STOMPBOX RACK (Phaser + Tape Lo-Fi + Tilt EQ + Delay Rate) */}
+        <div className="grid grid-cols-1 gap-2 rounded-xl bg-[#131211] p-2.5 ring-1 ring-white/5 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Stomp 1: Stereo Phaser */}
+          <div className="flex items-center gap-2 rounded-lg bg-[#1A1817] px-2.5 py-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeParams({ phaserMix: (params.phaserMix ?? 0) > 0.05 ? 0 : 0.55 })
+              }
+              className={`font-mono-tech shrink-0 rounded px-2 py-1 text-[9px] font-extrabold transition ${
+                (params.phaserMix ?? 0) > 0.05
+                  ? 'bg-[#20C4CB] text-[#11100F] shadow-[0_0_10px_rgba(32,196,203,0.45)]'
+                  : 'bg-[#121110] text-[#9C9489] hover:text-white'
+              }`}
+            >
+              PHASER
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={params.phaserMix ?? 0}
+              onChange={(e) => onChangeParams({ phaserMix: parseFloat(e.target.value) })}
+              className="tactile-range flex-1"
+            />
+            <span className="font-mono-tech w-7 text-right text-[9px] font-bold text-[#20C4CB]">
+              {Math.round((params.phaserMix ?? 0) * 100)}%
+            </span>
+          </div>
+
+          {/* Stomp 2: Tape Lo-Fi Crush */}
+          <div className="flex items-center gap-2 rounded-lg bg-[#1A1817] px-2.5 py-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeParams({ lofiMix: (params.lofiMix ?? 0) > 0.05 ? 0 : 0.45 })
+              }
+              className={`font-mono-tech shrink-0 rounded px-2 py-1 text-[9px] font-extrabold transition ${
+                (params.lofiMix ?? 0) > 0.05
+                  ? 'bg-[#FFB020] text-[#11100F] shadow-[0_0_10px_rgba(255,176,32,0.45)]'
+                  : 'bg-[#121110] text-[#9C9489] hover:text-white'
+              }`}
+            >
+              LO-FI
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={params.lofiMix ?? 0}
+              onChange={(e) => onChangeParams({ lofiMix: parseFloat(e.target.value) })}
+              className="tactile-range flex-1"
+            />
+            <span className="font-mono-tech w-7 text-right text-[9px] font-bold text-[#FFB020]">
+              {Math.round((params.lofiMix ?? 0) * 100)}%
+            </span>
+          </div>
+
+          {/* Stomp 3: Tone Tilt EQ (Low / High) */}
+          <div className="flex items-center gap-2 rounded-lg bg-[#1A1817] px-2.5 py-1.5">
+            <span className="font-mono-tech shrink-0 text-[9px] font-extrabold text-[#FF4D2E]">
+              EQ L/H
+            </span>
+            <input
+              type="range"
+              min={-12}
+              max={12}
+              step={0.5}
+              value={params.eqLow ?? 0}
+              onChange={(e) => onChangeParams({ eqLow: parseFloat(e.target.value) })}
+              className="tactile-range flex-1"
+              title={`Synth Low EQ: ${params.eqLow ?? 0} dB`}
+            />
+            <input
+              type="range"
+              min={-12}
+              max={12}
+              step={0.5}
+              value={params.eqHigh ?? 0}
+              onChange={(e) => onChangeParams({ eqHigh: parseFloat(e.target.value) })}
+              className="tactile-range flex-1"
+              title={`Synth High EQ: ${params.eqHigh ?? 0} dB`}
+            />
+          </div>
+
+          {/* Stomp 4: Ping-Pong Delay Sync Rate */}
+          <div className="flex items-center justify-between gap-1 rounded-lg bg-[#1A1817] px-2.5 py-1.5">
+            <span className="font-mono-tech text-[9px] font-extrabold text-[#A855F7]">
+              DLY TIME
+            </span>
+            <div className="flex gap-1">
+              {(['16n', '8n', '8n.', '4n'] as const).map((dt) => (
+                <button
+                  key={dt}
+                  type="button"
+                  onClick={() => onChangeParams({ delayTime: dt })}
+                  className={`font-mono-tech rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                    params.delayTime === dt
+                      ? 'bg-[#A855F7] text-white'
+                      : 'bg-[#121110] text-[#9C9489] hover:text-white'
+                  }`}
+                >
+                  {dt}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* STRUDEL MINI-NOTATION LIVE PATTERN CODER */}
@@ -1186,58 +1309,103 @@ export const SynthView: React.FC<SynthViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleStrudelRun}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold tracking-wider transition ${
-              isStrudelRunning
-                ? 'bg-[#FF4D2E] text-white shadow-[0_0_16px_rgba(255,77,46,0.5)]'
-                : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
-            }`}
-          >
-            {isStrudelRunning ? (
-              <>
-                <Square className="h-3.5 w-3.5 fill-current" /> STOP
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5 fill-current" /> RUN CODE
-              </>
-            )}
-          </button>
+        <div className="flex flex-col gap-2">
+          {/* Lane A */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleStrudelRun}
+              className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold tracking-wider transition ${
+                isStrudelRunning
+                  ? 'bg-[#FF4D2E] text-white shadow-[0_0_16px_rgba(255,77,46,0.5)]'
+                  : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
+              }`}
+            >
+              {isStrudelRunning ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" /> STOP
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" /> RUN CODE
+                </>
+              )}
+            </button>
 
-          <div className="oled-screen flex flex-1 items-center gap-2 rounded-xl px-3 py-2">
-            <span className="font-mono-tech text-xs font-bold text-[#2CEAA3]">note(</span>
-            <input
-              type="text"
-              value={strudelCode}
-              onChange={(e) => onChangeStrudelCode(e.target.value)}
-              spellCheck={false}
-              placeholder="c2 [c2 c3] ~ eb2 f2 ~ [g2 f2] <bb1 g1>"
-              className="font-mono-tech w-full bg-transparent text-xs font-semibold text-[#F5F0E8] outline-none placeholder:text-white/25"
-            />
-            <span className="font-mono-tech text-xs font-bold text-[#2CEAA3]">)</span>
+            <button
+              type="button"
+              onClick={onToggleStrudelLaneA}
+              className={`font-mono-tech rounded-lg px-2 py-1.5 text-[10px] font-extrabold transition ${
+                strudelEnabledA
+                  ? 'bg-[#2CEAA3]/20 text-[#2CEAA3] ring-1 ring-[#2CEAA3]/40'
+                  : 'bg-[#23201E] text-[#69625A]'
+              }`}
+              title="Enable / Mute Strudel Lane A"
+            >
+              A: {strudelEnabledA ? 'ON' : 'MUTE'}
+            </button>
+
+            <div className="oled-screen flex min-w-[200px] flex-1 items-center gap-2 rounded-xl px-3 py-1.5">
+              <span className="font-mono-tech text-xs font-bold text-[#2CEAA3]">note(</span>
+              <input
+                type="text"
+                value={strudelCode}
+                onChange={(e) => onChangeStrudelCode(e.target.value)}
+                spellCheck={false}
+                placeholder="c2 [c2 c3] ~ eb2 f2 ~ [g2 f2] <bb1 g1>"
+                className="font-mono-tech w-full bg-transparent text-xs font-semibold text-[#F5F0E8] outline-none placeholder:text-white/25"
+              />
+              <span className="font-mono-tech text-xs font-bold text-[#2CEAA3]">)</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onExportStrudelToSeq}
+              className="flex items-center gap-1 rounded-xl bg-[#2B2825] px-3 py-2 text-xs font-bold text-[#2CEAA3] transition hover:bg-[#3A3531]"
+              title="Send Strudel lanes directly into the SEQUENCE tab Synth Piano Roll"
+            >
+              <ListMusic className="h-3.5 w-3.5" /> → SEQ
+            </button>
+
+            <button
+              type="button"
+              disabled={isRecordingSynthToPad}
+              onClick={onBounceStrudelToPad}
+              className="flex items-center gap-1 rounded-xl bg-[#2B2825] px-3 py-2 text-xs font-bold text-[#FFB020] transition hover:bg-[#3A3531] disabled:opacity-40"
+              title={`Record 1 bar of this Strudel pattern straight into pad ${captureTargetPadId}`}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> BOUNCE → {captureTargetPadId}
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onExportStrudelToSeq}
-            className="flex items-center gap-1 rounded-xl bg-[#2B2825] px-3 py-2 text-xs font-bold text-[#2CEAA3] transition hover:bg-[#3A3531]"
-            title="Send this Strudel pattern directly into the SEQUENCE tab Synth Piano Roll"
-          >
-            <ListMusic className="h-3.5 w-3.5" /> → SEQ
-          </button>
+          {/* Lane B (Layered Chords / Counter-Melody) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleStrudelLaneB}
+              className={`font-mono-tech rounded-lg px-2.5 py-1.5 text-[10px] font-extrabold transition ${
+                strudelEnabledB
+                  ? 'bg-[#FFB020] text-[#11100F] shadow'
+                  : 'bg-[#23201E] text-[#9C9489] hover:text-white'
+              }`}
+              title="Enable / Mute Strudel Lane B (layered chords or counter-melody)"
+            >
+              LANE B: {strudelEnabledB ? 'ON' : 'OFF'}
+            </button>
 
-          <button
-            type="button"
-            disabled={isRecordingSynthToPad}
-            onClick={onBounceStrudelToPad}
-            className="flex items-center gap-1 rounded-xl bg-[#2B2825] px-3 py-2 text-xs font-bold text-[#FFB020] transition hover:bg-[#3A3531] disabled:opacity-40"
-            title={`Record 1 bar of this Strudel pattern straight into pad ${captureTargetPadId}`}
-          >
-            <Sparkles className="h-3.5 w-3.5" /> BOUNCE → {captureTargetPadId}
-          </button>
+            <div className="oled-screen flex min-w-[200px] flex-1 items-center gap-2 rounded-xl px-3 py-1.5">
+              <span className="font-mono-tech text-xs font-bold text-[#FFB020]">layer(</span>
+              <input
+                type="text"
+                value={strudelCodeB}
+                onChange={(e) => onChangeStrudelCodeB(e.target.value)}
+                spellCheck={false}
+                placeholder="[c3,eb3,g3,bb3] ~ ~ [ab2,c3,eb3] ~ [f2,ab2,c3] ~ [g2,b2,d3]"
+                className="font-mono-tech w-full bg-transparent text-xs font-semibold text-[#F5F0E8] outline-none placeholder:text-white/25"
+              />
+              <span className="font-mono-tech text-xs font-bold text-[#FFB020]">)</span>
+            </div>
+          </div>
         </div>
 
         {/* Live 16-Step Strudel Beat Bar */}

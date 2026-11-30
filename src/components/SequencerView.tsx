@@ -32,9 +32,9 @@ interface SequencerViewProps {
   activeBank: BankId
   onChangeBank: (bank: BankId) => void
   pads: PadData[]
-  onTogglePadStep: (padId: string, step: number) => void
+  onTogglePadStep: (padId: string, step: number, velocity?: number) => void
   onClearPadTrack: (padId: string) => void
-  onToggleSynthNote: (step: number, note: string) => void
+  onToggleSynthNote: (step: number, note: string, durationSteps?: number, velocity?: number) => void
   onClearSynthTrack: () => void
   onSetPatternLength: (len: 16 | 32) => void
   onDoublePattern: () => void
@@ -93,6 +93,10 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
   const [synthRollOctave, setSynthRollOctave] = useState(2)
   const [showAllPads, setShowAllPads] = useState(false)
   const [exportBars, setExportBars] = useState<1 | 2 | 4>(2)
+  const [stepVelMode, setStepVelMode] = useState<'hi' | 'med' | 'ghost'>('hi')
+  const [noteGateSteps, setNoteGateSteps] = useState<1 | 2 | 4>(2)
+
+  const currentVelocity = stepVelMode === 'hi' ? 1.0 : stepVelMode === 'med' ? 0.72 : 0.42
 
   const pattern = patterns[activePatternIndex]
   const bankPads = pads.filter((p) => p.bank === activeBank)
@@ -353,13 +357,40 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowAllPads((v) => !v)}
-            className="font-mono-tech rounded bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#9C9489] hover:text-white"
-          >
-            {showAllPads ? 'SHOW COMPACT' : 'SHOW ALL 16 PADS'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Step Velocity Brush */}
+            <div className="flex items-center gap-1 rounded-lg bg-[#141312] p-0.5">
+              <span className="font-mono-tech px-1.5 text-[9px] font-bold text-[#9C9489]">VEL</span>
+              {(
+                [
+                  { id: 'hi', label: 'HI' },
+                  { id: 'med', label: 'MED' },
+                  { id: 'ghost', label: 'GHOST' },
+                ] as const
+              ).map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setStepVelMode(v.id)}
+                  className={`font-mono-tech rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                    stepVelMode === v.id
+                      ? 'bg-[#FFB020] text-[#11100F]'
+                      : 'text-[#9C9489] hover:text-white'
+                  }`}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAllPads((v) => !v)}
+              className="font-mono-tech rounded bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#9C9489] hover:text-white"
+            >
+              {showAllPads ? 'SHOW COMPACT' : 'SHOW ALL 16 PADS'}
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto pb-1">
@@ -431,32 +462,43 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
                       {stepsArr.map((s) => {
                         const cell = steps[s]
                         const active = !!cell?.active
+                        const vel = cell?.velocity ?? 0.85
                         const isBarGroup = Math.floor(s / 4) % 2 === 0
                         const isPlayhead = isPlaying && currentStep === s
                         return (
                           <button
                             key={s}
                             type="button"
-                            onClick={() => onTogglePadStep(pad.id, s)}
-                            className={`h-7 rounded-[5px] border transition-transform active:scale-90 ${
+                            onClick={() => onTogglePadStep(pad.id, s, currentVelocity)}
+                            className={`relative h-7 overflow-hidden rounded-[5px] border transition-transform active:scale-90 ${
                               isPlayhead
                                 ? 'ring-1 ring-white/80'
                                 : ''
                             } ${
                               active
-                                ? 'border-white/25'
+                                ? 'border-white/25 bg-[#141312]'
                                 : isBarGroup
                                   ? 'border-white/5 bg-[#1B1918] hover:bg-[#2B2825]'
                                   : 'border-white/5 bg-[#141312] hover:bg-[#23201E]'
                             }`}
                             style={{
-                              backgroundColor: active ? pad.color : undefined,
                               boxShadow:
                                 active && isPlayhead
                                   ? `0 0 12px ${pad.color}`
                                   : undefined,
                             }}
-                          />
+                          >
+                            {active && (
+                              <span
+                                className="pointer-events-none absolute inset-x-0 bottom-0 block rounded-b-[4px]"
+                                style={{
+                                  height: `${Math.round(Math.max(32, vel * 100))}%`,
+                                  backgroundColor: pad.color,
+                                  opacity: 0.45 + vel * 0.55,
+                                }}
+                              />
+                            )}
+                          </button>
                         )
                       })}
                     </div>
@@ -480,7 +522,26 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Note Gate Duration Selector */}
+            <div className="flex items-center gap-1 rounded-lg bg-[#141312] p-0.5">
+              <span className="font-mono-tech px-1.5 text-[9px] font-bold text-[#9C9489]">GATE</span>
+              {([1, 2, 4] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setNoteGateSteps(g)}
+                  className={`font-mono-tech rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                    noteGateSteps === g
+                      ? 'bg-[#2CEAA3] text-[#11100F]'
+                      : 'text-[#9C9489] hover:text-white'
+                  }`}
+                >
+                  {g}ST
+                </button>
+              ))}
+            </div>
+
             <div className="flex items-center gap-1 rounded-lg bg-[#141312] px-1.5 py-0.5">
               <button
                 type="button"
@@ -527,24 +588,31 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
                   style={{ gridTemplateColumns: `repeat(${pattern.length}, minmax(0, 1fr))` }}
                 >
                   {stepsArr.map((s) => {
-                    const hasNote = pattern.synthNotes.some(
+                    const startEv = pattern.synthNotes.find(
                       (ev) => ev.step === s && ev.note === note
                     )
+                    const sustained =
+                      !startEv &&
+                      pattern.synthNotes.some(
+                        (ev) => ev.note === note && s > ev.step && s < ev.step + ev.durationSteps
+                      )
                     const isPlayhead = isPlaying && currentStep === s
                     const isBarGroup = Math.floor(s / 4) % 2 === 0
                     return (
                       <button
                         key={s}
                         type="button"
-                        onClick={() => onToggleSynthNote(s, note)}
+                        onClick={() => onToggleSynthNote(s, note, noteGateSteps, currentVelocity)}
                         className={`h-6 rounded-[4px] border transition ${
                           isPlayhead ? 'ring-1 ring-white/75' : ''
                         } ${
-                          hasNote
+                          startEv
                             ? 'border-[#FFB020] bg-[#FFB020] shadow-[0_0_10px_rgba(255,176,32,0.45)]'
-                            : isBarGroup
-                              ? 'border-white/5 bg-[#1B1918] hover:bg-[#2B2825]'
-                              : 'border-white/5 bg-[#141312] hover:bg-[#23201E]'
+                            : sustained
+                              ? 'border-[#FFB020]/50 bg-[#FFB020]/35'
+                              : isBarGroup
+                                ? 'border-white/5 bg-[#1B1918] hover:bg-[#2B2825]'
+                                : 'border-white/5 bg-[#141312] hover:bg-[#23201E]'
                         }`}
                       />
                     )

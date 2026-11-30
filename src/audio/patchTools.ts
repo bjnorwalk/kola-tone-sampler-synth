@@ -49,6 +49,10 @@ export function morphSynthParams(a: SynthParams, b: SynthParams, t: number): Syn
     chorusMix: Number(lerp(a.chorusMix, b.chorusMix, m).toFixed(2)),
     delayMix: Number(lerp(a.delayMix, b.delayMix, m).toFixed(2)),
     reverbMix: Number(lerp(a.reverbMix, b.reverbMix, m).toFixed(2)),
+    phaserMix: Number(lerp(a.phaserMix ?? 0, b.phaserMix ?? 0, m).toFixed(2)),
+    lofiMix: Number(lerp(a.lofiMix ?? 0, b.lofiMix ?? 0, m).toFixed(2)),
+    eqLow: Number(lerp(a.eqLow ?? 0, b.eqLow ?? 0, m).toFixed(1)),
+    eqHigh: Number(lerp(a.eqHigh ?? 0, b.eqHigh ?? 0, m).toFixed(1)),
     drive: Number(lerp(a.drive, b.drive, m).toFixed(2)),
     volume: Number(lerp(a.volume, b.volume, m).toFixed(1)),
   }

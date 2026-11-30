@@ -1,5 +1,7 @@
 import * as Tone from 'tone'
 import type {
+  MixerChannelId,
+  MixerState,
   PadData,
   PerformFxState,
   SynthParams,
@@ -25,6 +27,15 @@ interface ActiveSampleSynthVoice {
   source: AudioBufferSourceNode
   gainNode: GainNode
   release: (when?: number) => void
+}
+
+interface MixerBusNodes {
+  input: Tone.Gain
+  eq: Tone.EQ3
+  panner: Tone.Panner
+  fader: Tone.Gain
+  reverbSend: Tone.Gain
+  delaySend: Tone.Gain
 }
 
 export interface PadPlayheadInfo {
@@ -74,9 +85,12 @@ class KolaAudioEngine {
   private activeVoices: ActiveVoice[] = []
   private activeSampleSynthVoices: ActiveSampleSynthVoice[] = []
 
-  // Buses & Master Perform FX
+  // Buses, Per-Bank Mixer Strips, Aux Sends & Master Perform FX
   private samplerBus!: Tone.Gain
   private synthBus!: Tone.Gain
+  private mixerBuses!: Record<MixerChannelId, MixerBusNodes>
+  private auxReverb!: Tone.Reverb
+  private auxDelay!: Tone.PingPongDelay
   private masterInput!: Tone.Gain
   private fxLpf!: Tone.Filter
   private fxHpf!: Tone.Filter
@@ -115,6 +129,9 @@ class KolaAudioEngine {
   private synthVibrato!: Tone.Vibrato
   private synthTremolo!: Tone.Tremolo
   private synthDrive!: Tone.Distortion
+  private synthLofi!: Tone.BitCrusher
+  private synthPhaser!: Tone.Phaser
+  private synthEq!: Tone.EQ3
   private synthChorus!: Tone.Chorus
   private synthDelay!: Tone.PingPongDelay
   private synthReverb!: Tone.Reverb
@@ -138,11 +155,14 @@ class KolaAudioEngine {
   private stepCallback: StepCallback | null = null
   private stutterAmount = 0
 
-  // Strudel Mini-Notation Live Loop
+  // Strudel Mini-Notation Multi-Lane Live Loop (Lane A + Lane B)
   private strudelTimer: number | null = null
   private strudelStep = 0
   private strudelCycle = 0
-  private strudelCode = ''
+  private strudelCodeA = ''
+  private strudelCodeB = ''
+  private strudelEnabledA = true
+  private strudelEnabledB = false
   private strudelOnStep: ((step: number, tokenIndex: number) => void) | null = null
 
   // Arpeggiator
@@ -160,10 +180,39 @@ class KolaAudioEngine {
     await Tone.start()
     if (this.initialized) return
 
-    // Master chain
-    this.samplerBus = new Tone.Gain(0.92)
-    this.synthBus = new Tone.Gain(0.88)
+    // Master & Aux FX buses
+    this.samplerBus = new Tone.Gain(0.95)
+    this.synthBus = new Tone.Gain(0.9)
     this.masterInput = new Tone.Gain(1)
+    this.auxReverb = new Tone.Reverb({ decay: 2.6, preDelay: 0.02, wet: 1 })
+    this.auxDelay = new Tone.PingPongDelay({ delayTime: '8n.', feedback: 0.42, wet: 1 })
+    this.auxReverb.connect(this.masterInput)
+    this.auxDelay.connect(this.masterInput)
+
+    // Create 5 Studio Mixer Channel Strips (Banks A, B, C, D + Synth)
+    const makeBus = (): MixerBusNodes => {
+      const input = new Tone.Gain(1)
+      const eq = new Tone.EQ3(0, 0, 0)
+      const panner = new Tone.Panner(0)
+      const fader = new Tone.Gain(1)
+      const reverbSend = new Tone.Gain(0)
+      const delaySend = new Tone.Gain(0)
+      input.chain(eq, panner, fader)
+      fader.connect(this.masterInput)
+      fader.connect(reverbSend)
+      fader.connect(delaySend)
+      reverbSend.connect(this.auxReverb)
+      delaySend.connect(this.auxDelay)
+      return { input, eq, panner, fader, reverbSend, delaySend }
+    }
+
+    this.mixerBuses = {
+      A: makeBus(),
+      B: makeBus(),
+      C: makeBus(),
+      D: makeBus(),
+      synth: makeBus(),
+    }
 
     this.fxLpf = new Tone.Filter({ type: 'lowpass', frequency: 20000, Q: 1.5, rolloff: -24 })
     this.fxHpf = new Tone.Filter({ type: 'highpass', frequency: 20, Q: 1.5, rolloff: -24 })
@@ -184,7 +233,7 @@ class KolaAudioEngine {
     this.synthRecorder = new Tone.Recorder()
 
     this.samplerBus.connect(this.masterInput)
-    this.synthBus.connect(this.masterInput)
+    this.synthBus.connect(this.mixerBuses.synth.input)
     this.synthBus.connect(this.synthRecorder)
 
     this.masterInput.chain(
@@ -214,6 +263,10 @@ class KolaAudioEngine {
     this.synthVibrato = new Tone.Vibrato({ frequency: 5, depth: 0.3, wet: 0 })
     this.synthTremolo = new Tone.Tremolo({ frequency: 5, depth: 0.5, wet: 0 }).start()
     this.synthDrive = new Tone.Distortion({ distortion: 0.45, wet: 0.1 })
+    this.synthLofi = new Tone.BitCrusher(6)
+    this.synthLofi.wet.value = 0
+    this.synthPhaser = new Tone.Phaser({ frequency: 0.7, octaves: 3, baseFrequency: 380, wet: 0 })
+    this.synthEq = new Tone.EQ3(0, 0, 0)
     this.synthChorus = new Tone.Chorus({ frequency: 0.65, delayTime: 4.2, depth: 0.72, spread: 180, wet: 0.4 }).start()
     this.synthDelay = new Tone.PingPongDelay({ delayTime: '8n.', feedback: 0.36, wet: 0.2 })
     this.synthReverb = new Tone.Reverb({ decay: 2.8, preDelay: 0.015, wet: 0.28 })
@@ -224,6 +277,9 @@ class KolaAudioEngine {
       this.synthVibrato,
       this.synthTremolo,
       this.synthDrive,
+      this.synthLofi,
+      this.synthPhaser,
+      this.synthEq,
       this.synthChorus,
       this.synthDelay,
       this.synthReverb,
@@ -453,7 +509,8 @@ class KolaAudioEngine {
     source.connect(filter)
     filter.connect(panner)
     panner.connect(gainNode)
-    Tone.connect(gainNode, this.samplerBus)
+    const bankBus = this.mixerBuses?.[pad.bank]?.input ?? this.samplerBus
+    Tone.connect(gainNode, bankBus)
 
     let stopped = false
     const stopVoice = (fadeSec = 0.03) => {
@@ -619,6 +676,10 @@ class KolaAudioEngine {
     const fmHarmonicity = clampNum(params.fmHarmonicity, 0.25, 16, 2)
     const fmModIndex = clampNum(params.fmModIndex, 0, 30, 4)
     const drive = clampNum(params.drive, 0, 1, 0.1)
+    const phaserMix = clampNum(params.phaserMix, 0, 1, 0)
+    const lofiMix = clampNum(params.lofiMix, 0, 1, 0)
+    const eqLow = clampNum(params.eqLow, -12, 12, 0)
+    const eqHigh = clampNum(params.eqHigh, -12, 12, 0)
     const delayMix = clampNum(params.delayMix, 0, 0.9, 0.2)
     const reverbMix = clampNum(params.reverbMix, 0, 0.9, 0.3)
     const hpfLevel = (params.hpfLevel ?? 0) as 0 | 1 | 2 | 3
@@ -675,6 +736,10 @@ class KolaAudioEngine {
       this.synthDrive.distortion = 0.2 + drive * 0.8
     })
     safeRamp(this.synthDrive.wet, drive * 0.78, 0.04)
+    safeRamp(this.synthLofi.wet, lofiMix * 0.75, 0.04)
+    safeRamp(this.synthPhaser.wet, phaserMix * 0.85, 0.04)
+    safeRamp(this.synthEq.low, eqLow, 0.04)
+    safeRamp(this.synthEq.high, eqHigh, 0.04)
     safeCall(() => {
       this.synthDelay.delayTime.value = params.delayTime ?? '8n.'
     })
@@ -1076,28 +1141,38 @@ class KolaAudioEngine {
     this.arpDirection = 1
   }
 
-  // ==================== STRUDEL MINI-NOTATION LIVE ENGINE ====================
+  // ==================== STRUDEL MINI-NOTATION MULTI-LANE LIVE ENGINE ====================
 
-  updateStrudelCode(code: string): void {
-    this.strudelCode = code
+  updateStrudelCode(codeA: string, codeB?: string, enabledA = true, enabledB = false): void {
+    this.strudelCodeA = codeA
+    if (codeB !== undefined) this.strudelCodeB = codeB
+    this.strudelEnabledA = enabledA
+    this.strudelEnabledB = enabledB
   }
 
-  startStrudelLoop(code: string, bpm: number, onStep: (step: number, tokenIndex: number) => void): void {
+  startStrudelLoop(
+    codeA: string,
+    bpm: number,
+    onStep: (step: number, tokenIndex: number) => void,
+    codeB = '',
+    enabledA = true,
+    enabledB = false
+  ): void {
     this.stopStrudelLoop()
-    this.strudelCode = code
+    this.strudelCodeA = codeA
+    this.strudelCodeB = codeB
+    this.strudelEnabledA = enabledA
+    this.strudelEnabledB = enabledB
     this.strudelStep = 0
     this.strudelCycle = 0
     this.strudelOnStep = onStep
 
     const stepMs = (60 / Math.max(40, Math.min(220, bpm)) / 4) * 1000
-    const tick = () => {
-      if (!this.initialized) return
-      const slots = compileStrudelPattern(this.strudelCode, this.strudelCycle, 16)
+    const playSlot = (code: string) => {
+      const slots = compileStrudelPattern(code, this.strudelCycle, 16)
       const slot = slots[this.strudelStep]
-      this.strudelOnStep?.(this.strudelStep, slot.tokenIndex)
-
       if (slot && slot.notes.length > 0) {
-        const durSec = Math.max(0.06, (slot.durationSteps * stepMs) / 1000 * 0.9)
+        const durSec = Math.max(0.06, ((slot.durationSteps * stepMs) / 1000) * 0.9)
         if (this.currentSynthParams?.engine === 'mono') {
           this.triggerSynthAttackRelease(slot.notes[0], durSec, undefined, slot.velocity)
         } else {
@@ -1106,6 +1181,19 @@ class KolaAudioEngine {
           )
         }
       }
+      return slot?.tokenIndex ?? -1
+    }
+
+    const tick = () => {
+      if (!this.initialized) return
+      let tokIdx = -1
+      if (this.strudelEnabledA && this.strudelCodeA.trim()) {
+        tokIdx = playSlot(this.strudelCodeA)
+      }
+      if (this.strudelEnabledB && this.strudelCodeB.trim()) {
+        playSlot(this.strudelCodeB)
+      }
+      this.strudelOnStep?.(this.strudelStep, tokIdx)
 
       this.strudelStep = (this.strudelStep + 1) % 16
       if (this.strudelStep === 0) {
@@ -1124,6 +1212,28 @@ class KolaAudioEngine {
     }
     this.strudelStep = 0
     this.strudelCycle = 0
+  }
+
+  // ==================== KOALA MIXER BUSES & AUX SENDS ====================
+
+  applyMixerState(mixer: MixerState): void {
+    if (!this.initialized || !this.mixerBuses) return
+    const anySolo = (Object.values(mixer)).some((ch) => ch.solo)
+
+    ;(Object.keys(this.mixerBuses) as MixerChannelId[]).forEach((id) => {
+      const ch = mixer[id]
+      const bus = this.mixerBuses[id]
+      if (!ch || !bus) return
+      const audible = anySolo ? ch.solo : !ch.mute
+      const gainVal = audible ? Tone.dbToGain(clampNum(ch.volume, -36, 6, 0)) : 0
+      safeRamp(bus.fader.gain, gainVal, 0.03)
+      safeRamp(bus.panner.pan, clampNum(ch.pan, -1, 1, 0), 0.03)
+      safeRamp(bus.eq.low, clampNum(ch.eqLow, -12, 12, 0), 0.04)
+      safeRamp(bus.eq.mid, clampNum(ch.eqMid, -12, 12, 0), 0.04)
+      safeRamp(bus.eq.high, clampNum(ch.eqHigh, -12, 12, 0), 0.04)
+      safeRamp(bus.reverbSend.gain, clampNum(ch.reverbSend, 0, 1, 0) * 0.72, 0.04)
+      safeRamp(bus.delaySend.gain, clampNum(ch.delaySend, 0, 1, 0) * 0.68, 0.04)
+    })
   }
 
   // ==================== PERFORM FX BUS (KOALA PUNCH-IN) ====================

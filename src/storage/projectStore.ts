@@ -1,4 +1,4 @@
-import type { PadData, PatternData, SynthParams } from '../types/audio'
+import type { MixerState, PadData, PatternData, SynthParams } from '../types/audio'
 
 const SESSION_KEY = 'kola-tone-session-v1'
 const DB_NAME = 'kola-tone-db'
@@ -34,6 +34,9 @@ export interface SavedSessionState {
   patterns: PatternData[]
   synthParams: SynthParams
   strudelCode: string
+  strudelCodeB?: string
+  strudelEnabledB?: boolean
+  mixer?: MixerState
   padOverrides: Record<string, SavedPadOverride>
 }
 
@@ -149,4 +152,88 @@ export async function clearAllCustomPadAudio(): Promise<void> {
   } catch {
     // non-fatal
   }
+}
+
+// ==================== PORTABLE .KOLA.JSON PROJECT EXPORT & IMPORT ====================
+
+interface SerializedCustomPad {
+  padId: string
+  name: string
+  color: string
+  wavBase64: string
+}
+
+interface KolaProjectBundle {
+  format: 'kola-tone-project'
+  version: 1
+  exportedAt: string
+  session: SavedSessionState
+  customPads: SerializedCustomPad[]
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let bin = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(bin)
+}
+
+function base64ToBlob(b64: string, type = 'audio/wav'): Blob {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new Blob([bytes], { type })
+}
+
+export async function exportKolaProjectFile(session: SavedSessionState): Promise<void> {
+  const stored = await loadAllCustomPadAudio()
+  const customPads: SerializedCustomPad[] = []
+  for (const item of stored) {
+    customPads.push({
+      padId: item.padId,
+      name: item.name,
+      color: item.color,
+      wavBase64: await blobToBase64(item.wavBlob),
+    })
+  }
+  const bundle: KolaProjectBundle = {
+    format: 'kola-tone-project',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    session,
+    customPads,
+  }
+  const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `kola-tone-project-${session.bpm}bpm.kola.json`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export async function importKolaProjectFile(file: File): Promise<SavedSessionState> {
+  const text = await file.text()
+  const parsed = JSON.parse(text) as KolaProjectBundle
+  if (!parsed || parsed.format !== 'kola-tone-project' || !parsed.session) {
+    throw new Error('Invalid .kola.json project file')
+  }
+  saveSessionState(parsed.session)
+  await clearAllCustomPadAudio()
+  if (Array.isArray(parsed.customPads)) {
+    for (const cp of parsed.customPads) {
+      if (cp.padId && cp.wavBase64) {
+        await saveCustomPadAudio({
+          padId: cp.padId,
+          name: cp.name,
+          color: cp.color,
+          wavBlob: base64ToBlob(cp.wavBase64),
+        })
+      }
+    }
+  }
+  return parsed.session
 }

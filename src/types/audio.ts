@@ -1,6 +1,22 @@
 export type BankId = 'A' | 'B' | 'C' | 'D'
 
-export type AppMode = 'sample' | 'synth' | 'sequence' | 'perform'
+export type AppMode = 'sample' | 'synth' | 'sequence' | 'mix' | 'perform'
+
+export type MixerChannelId = 'A' | 'B' | 'C' | 'D' | 'synth'
+
+export interface MixerChannelState {
+  volume: number // -30..+6 dB
+  pan: number // -1..1
+  mute: boolean
+  solo: boolean
+  eqLow: number // -12..+12 dB
+  eqMid: number // -12..+12 dB
+  eqHigh: number // -12..+12 dB
+  reverbSend: number // 0..1
+  delaySend: number // 0..1
+}
+
+export type MixerState = Record<MixerChannelId, MixerChannelState>
 
 export type PadPlayMode = 'oneshot' | 'gate' | 'loop'
 
@@ -107,6 +123,10 @@ export interface SynthParams {
   delayMix: number
   delayTime: '8n' | '8n.' | '16n' | '4n'
   reverbMix: number
+  phaserMix?: number // 0..1 Stereo Phaser stompbox
+  lofiMix?: number // 0..1 Tape Lo-Fi / Bitcrush warmth stompbox
+  eqLow?: number // -12..+12 dB synth tilt/low EQ
+  eqHigh?: number // -12..+12 dB synth tilt/high EQ
   drive: number
   volume: number
   octave: number
