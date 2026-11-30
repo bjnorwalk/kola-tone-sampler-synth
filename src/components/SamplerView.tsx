@@ -37,7 +37,7 @@ interface SamplerViewProps {
   onToggleResample: (targetPadId: string) => void
   onImportAudioFile: (padId: string, file: File) => void
   onStopAll: () => void
-  onLoadKit: (kit: 'A' | 'B') => void
+  onLoadKit: (kit: 'ep40' | 'aeoner' | 'snapspack' | 'synth') => void
 }
 
 export const SamplerView: React.FC<SamplerViewProps> = ({
@@ -335,20 +335,34 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
               Keys <span className="font-mono-tech text-[#F5F0E8]">1-4 / Q-R / A-F / Z-V</span> trigger pads • Drag audio files onto any pad
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onLoadKit('A')}
+              onClick={() => onLoadKit('ep40')}
               className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
             >
-              <Disc3 className="h-3 w-3 text-[#FF4D2E]" /> KIT A: BOOM BAP
+              <Disc3 className="h-3 w-3 text-[#FF4D2E]" /> A: EP-40
             </button>
             <button
               type="button"
-              onClick={() => onLoadKit('B')}
+              onClick={() => onLoadKit('aeoner')}
               className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
             >
-              <Disc3 className="h-3 w-3 text-[#3B82F6]" /> KIT B: ELECTRO
+              <Disc3 className="h-3 w-3 text-[#FFB020]" /> B: AEONER OP-1
+            </button>
+            <button
+              type="button"
+              onClick={() => onLoadKit('snapspack')}
+              className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
+            >
+              <Disc3 className="h-3 w-3 text-[#2CEAA3]" /> C: SNAPSPACK
+            </button>
+            <button
+              type="button"
+              onClick={() => onLoadKit('synth')}
+              className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#9C9489] hover:bg-[#3A3531] hover:text-white"
+            >
+              <Disc3 className="h-3 w-3 text-[#3B82F6]" /> SYNTH KIT
             </button>
           </div>
         </div>
