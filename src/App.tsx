@@ -39,6 +39,7 @@ import {
 } from './audio/starterKits'
 import { loadSamplePack, PACK_LABELS } from './audio/userSamplePacks'
 import { SYNTH_PRESETS } from './audio/synthPresets'
+import { STRUDEL_PRESETS } from './audio/strudelMini'
 import { DEMO_BEATS, createEmptyPattern } from './audio/demoBeats'
 import { SamplerView } from './components/SamplerView'
 import { SynthView } from './components/SynthView'
@@ -94,9 +95,22 @@ export function App() {
   const [triggeredPadIds, setTriggeredPadIds] = useState<Record<string, boolean>>({})
 
   // Synth State
-  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[3] }))
+  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] }))
+  const [userPresets, setUserPresets] = useState<SynthParams[]>(() => {
+    try {
+      const saved = localStorage.getItem('kola-tone-user-patches-v1')
+      return saved ? (JSON.parse(saved) as SynthParams[]) : []
+    } catch {
+      return []
+    }
+  })
   const [activeNotes, setActiveNotes] = useState<Set<string>>(() => new Set())
   const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D12')
+
+  // Strudel Mini-Notation Live Coding State
+  const [strudelCode, setStrudelCode] = useState<string>(STRUDEL_PRESETS[0].code)
+  const [isStrudelRunning, setIsStrudelRunning] = useState<boolean>(false)
+  const [strudelStep, setStrudelStep] = useState<number>(0)
 
   // Sequencer & Transport State
   const [patterns, setPatterns] = useState<PatternData[]>(() => buildInitialPatterns())
@@ -209,6 +223,16 @@ export function App() {
     const len = patterns[activePatternIndex]?.length ?? 16
     audioEngine.setTransportConfig(bpm, swing, len, metronome)
   }, [bpm, swing, patterns, activePatternIndex, metronome])
+
+  // Keep Strudel live coder locked to BPM changes while running
+  useEffect(() => {
+    if (!isStrudelRunning) return
+    audioEngine.startStrudelLoop(strudelCode, bpm, (step) => setStrudelStep(step))
+    return () => {
+      audioEngine.stopStrudelLoop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bpm])
 
   // Sync synth parameters
   useEffect(() => {
@@ -581,6 +605,75 @@ export function App() {
       }
     }, 1350)
   }, [bootAudio, captureTargetPadId, assignBufferToPad, showToast])
+
+  // Save Custom Patch to Browser SynthLib
+  const handleSaveUserPreset = useCallback(
+    (name: string) => {
+      const savedPatch: SynthParams = { ...synthParamsRef.current, presetName: name }
+      setUserPresets((prev) => {
+        const next = [...prev.filter((p) => p.presetName !== name), savedPatch]
+        try {
+          localStorage.setItem('kola-tone-user-patches-v1', JSON.stringify(next))
+        } catch {
+          // ignore storage quota
+        }
+        return next
+      })
+      setSynthParams(savedPatch)
+      showToast(`Saved "${name}" to SynthLib`)
+    },
+    [showToast]
+  )
+
+  // Strudel Live Coding Run / Stop & 1-Bar Bounce to Pad
+  const handleChangeStrudelCode = useCallback((code: string) => {
+    setStrudelCode(code)
+    audioEngine.updateStrudelCode(code)
+  }, [])
+
+  const handleToggleStrudelRun = useCallback(async () => {
+    await bootAudio()
+    if (isStrudelRunning) {
+      audioEngine.stopStrudelLoop()
+      setIsStrudelRunning(false)
+      setStrudelStep(0)
+    } else {
+      setIsStrudelRunning(true)
+      audioEngine.startStrudelLoop(strudelCode, bpm, (step) => {
+        setStrudelStep(step)
+      })
+    }
+  }, [bootAudio, isStrudelRunning, strudelCode, bpm])
+
+  const handleBounceStrudelToPad = useCallback(async () => {
+    await bootAudio()
+    const dest = captureTargetPadId
+    const wasRunning = isStrudelRunning
+    const barMs = (60 / Math.max(40, bpm)) * 4 * 1000
+
+    setRecordingState({ mode: 'synth', targetPadId: dest })
+    await audioEngine.startResample('synth')
+    if (!wasRunning) {
+      setIsStrudelRunning(true)
+      audioEngine.startStrudelLoop(strudelCode, bpm, (step) => setStrudelStep(step))
+    }
+
+    window.setTimeout(async () => {
+      if (!wasRunning) {
+        audioEngine.stopStrudelLoop()
+        setIsStrudelRunning(false)
+        setStrudelStep(0)
+      }
+      const buf = await audioEngine.stopResample('synth')
+      setRecordingState({ mode: 'idle', targetPadId: null })
+      if (buf) {
+        const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+        assignBufferToPad(dest, norm, `STRUDEL ${bpm}`, '#2CEAA3')
+        setPads((prev) => prev.map((p) => (p.id === dest ? { ...p, playMode: 'loop' } : p)))
+        showToast(`Bounced 1-bar Strudel synth loop into pad ${dest} (LOOP)`)
+      }
+    }, Math.round(barMs + 60))
+  }, [bootAudio, captureTargetPadId, isStrudelRunning, bpm, strudelCode, assignBufferToPad, showToast])
 
   // Transport Play / Stop
   const togglePlay = useCallback(async () => {
@@ -1106,15 +1199,29 @@ export function App() {
               params={synthParams}
               onChangeParams={(patch) => setSynthParams((prev) => ({ ...prev, ...patch }))}
               onSelectPreset={(preset) => setSynthParams({ ...preset })}
+              userPresets={userPresets}
+              onSaveUserPreset={handleSaveUserPreset}
               activeNotes={activeNotes}
               onNoteOn={handleSynthNoteOn}
               onNoteOff={handleSynthNoteOff}
+              onReleaseAllNotes={() => {
+                audioEngine.releaseAllSynthNotes()
+                setActiveNotes(new Set())
+              }}
+              onPitchBend={(semi) => audioEngine.setPitchBend(semi)}
+              onModWheel={(amt) => audioEngine.setModWheel(amt)}
               pads={pads}
               captureTargetPadId={captureTargetPadId}
               onChangeCaptureTargetPad={setCaptureTargetPadId}
               isRecordingSynthToPad={recordingState.mode === 'synth'}
               onToggleSynthRecordToPad={handleToggleSynthRecordToPad}
               onQuickBounceChordToPad={handleQuickBounceChordToPad}
+              strudelCode={strudelCode}
+              onChangeStrudelCode={handleChangeStrudelCode}
+              isStrudelRunning={isStrudelRunning}
+              strudelStep={strudelStep}
+              onToggleStrudelRun={handleToggleStrudelRun}
+              onBounceStrudelToPad={handleBounceStrudelToPad}
             />
           )}
 

@@ -36,21 +36,34 @@ export type SynthOscType =
   | 'fatsawtooth'
   | 'fatsquare'
 
+export type SynthPatchCategory = 'BASS' | 'KEYS' | 'PAD' | 'LEAD' | 'PLUCK' | 'ACID'
+
+export type JunoChorusMode = 'off' | 'I' | 'II' | 'I+II'
+
+export type LfoTarget = 'filter' | 'pitch' | 'amp'
+
+export type LfoWaveform = 'sine' | 'triangle' | 'square' | 'sawtooth'
+
 export type ScaleName = 'chromatic' | 'minor' | 'major' | 'dorian' | 'pentatonic' | 'blues'
 
 export type NoteName = 'C' | 'C#' | 'D' | 'D#' | 'E' | 'F' | 'F#' | 'G' | 'G#' | 'A' | 'A#' | 'B'
 
 export interface SynthParams {
   presetName: string
+  category?: SynthPatchCategory
   engine: SynthEngineType
   oscType: SynthOscType
   detune: number
+  subLevel: number // 0..1 (-1 octave sub oscillator, Juno-106 / SH-101 style)
+  noiseLevel: number // 0..1 (analog noise layer)
   fmHarmonicity: number
   fmModIndex: number
+  hpfLevel: 0 | 1 | 2 | 3 // Juno-106 4-position HPF
   filterType: 'lowpass' | 'bandpass' | 'highpass'
   filterCutoff: number
   filterResonance: number
   filterEnvAmount: number
+  filterDecay: number
   attack: number
   decay: number
   sustain: number
@@ -58,6 +71,9 @@ export interface SynthParams {
   glide: number
   lfoRate: number
   lfoDepth: number
+  lfoTarget: LfoTarget
+  lfoWaveform: LfoWaveform
+  junoChorus: JunoChorusMode
   chorusMix: number
   delayMix: number
   delayTime: '8n' | '8n.' | '16n' | '4n'

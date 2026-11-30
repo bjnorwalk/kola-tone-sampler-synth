@@ -1,11 +1,11 @@
 import * as Tone from 'tone'
 import type {
   PadData,
-  PerformFxId,
   PerformFxState,
   SynthParams,
 } from '../types/audio'
 import { reverseAudioBuffer } from './sampleUtils'
+import { compileStrudelPattern } from './strudelMini'
 
 interface ActiveVoice {
   padId: string
@@ -22,10 +22,17 @@ interface ActiveVoice {
 
 export interface PadPlayheadInfo {
   padId: string
-  progress: number // 0..1 within trimmed range
+  progress: number
 }
 
 type StepCallback = (step: number, time: number) => void
+
+const HPF_FREQS: Record<0 | 1 | 2 | 3, number> = {
+  0: 20,
+  1: 120,
+  2: 320,
+  3: 680,
+}
 
 class KolaAudioEngine {
   private initialized = false
@@ -55,18 +62,32 @@ class KolaAudioEngine {
   private masterRecorder!: Tone.Recorder
   private synthRecorder!: Tone.Recorder
 
-  // Synth instruments & chain
+  // Upgraded Multi-Layer Tone.js Synth Architecture (Juno-106 + Viktor NV-1 + Roland50)
   private polySynth!: Tone.PolySynth<Tone.Synth>
   private fmSynth!: Tone.PolySynth<Tone.FMSynth>
   private duoSynth!: Tone.PolySynth<Tone.AMSynth>
   private monoSynth!: Tone.MonoSynth
+  private subSynth!: Tone.PolySynth<Tone.Synth>
+  private subGain!: Tone.Gain
+  private noiseSource!: Tone.Noise
+  private noiseEnv!: Tone.AmplitudeEnvelope
+  private noiseGain!: Tone.Gain
+
+  private synthHpf!: Tone.Filter
   private synthFilter!: Tone.Filter
+  private synthPitchShift!: Tone.PitchShift
+  private synthVibrato!: Tone.Vibrato
+  private synthTremolo!: Tone.Tremolo
   private synthDrive!: Tone.Distortion
   private synthChorus!: Tone.Chorus
-  private synthDelay!: Tone.FeedbackDelay
+  private synthDelay!: Tone.PingPongDelay
   private synthReverb!: Tone.Reverb
   private synthLfo!: Tone.LFO
   private currentSynthParams!: SynthParams
+
+  // Expressive Performance Wheels
+  private pitchBendSemitones = 0
+  private modWheelAmount = 0
 
   // Metronome
   private metroHigh!: Tone.Synth
@@ -80,6 +101,13 @@ class KolaAudioEngine {
   private patternLength: 16 | 32 = 16
   private stepCallback: StepCallback | null = null
   private stutterAmount = 0
+
+  // Strudel Mini-Notation Live Loop
+  private strudelTimer: number | null = null
+  private strudelStep = 0
+  private strudelCycle = 0
+  private strudelCode = ''
+  private strudelOnStep: ((step: number, tokenIndex: number) => void) | null = null
 
   // Arpeggiator
   private arpHeldNotes: string[] = []
@@ -142,14 +170,23 @@ class KolaAudioEngine {
     this.masterGain.connect(this.meter)
     this.masterLimiter.connect(this.masterRecorder)
 
-    // Synth FX chain
+    // Upgraded Synth Signal Chain:
+    // Oscillators + Sub + Noise -> Juno HPF -> 24dB Ladder VCF -> PitchBend -> Vibrato -> Tremolo -> Drive -> Juno Chorus -> PingPong Delay -> Reverb -> SynthBus
+    this.synthHpf = new Tone.Filter({ type: 'highpass', frequency: 20, rolloff: -12 })
     this.synthFilter = new Tone.Filter({ type: 'lowpass', frequency: 2200, Q: 2, rolloff: -24 })
-    this.synthDrive = new Tone.Distortion({ distortion: 0.4, wet: 0.1 })
-    this.synthChorus = new Tone.Chorus({ frequency: 2.1, delayTime: 3.5, depth: 0.6, wet: 0.3 }).start()
-    this.synthDelay = new Tone.FeedbackDelay({ delayTime: '8n.', feedback: 0.36, wet: 0.2 })
-    this.synthReverb = new Tone.Reverb({ decay: 2.4, wet: 0.28 })
+    this.synthPitchShift = new Tone.PitchShift({ pitch: 0, windowSize: 0.06 })
+    this.synthVibrato = new Tone.Vibrato({ frequency: 5, depth: 0.3, wet: 0 })
+    this.synthTremolo = new Tone.Tremolo({ frequency: 5, depth: 0.5, wet: 0 }).start()
+    this.synthDrive = new Tone.Distortion({ distortion: 0.45, wet: 0.1 })
+    this.synthChorus = new Tone.Chorus({ frequency: 0.65, delayTime: 4.2, depth: 0.72, spread: 180, wet: 0.4 }).start()
+    this.synthDelay = new Tone.PingPongDelay({ delayTime: '8n.', feedback: 0.36, wet: 0.2 })
+    this.synthReverb = new Tone.Reverb({ decay: 2.8, preDelay: 0.015, wet: 0.28 })
 
-    this.synthFilter.chain(
+    this.synthHpf.chain(
+      this.synthFilter,
+      this.synthPitchShift,
+      this.synthVibrato,
+      this.synthTremolo,
       this.synthDrive,
       this.synthChorus,
       this.synthDelay,
@@ -157,18 +194,18 @@ class KolaAudioEngine {
       this.synthBus
     )
 
-    // Synth LFO -> Filter Cutoff
-    this.synthLfo = new Tone.LFO({ frequency: 1.5, min: 400, max: 3200 }).start()
+    // Filter LFO
+    this.synthLfo = new Tone.LFO({ frequency: 1.5, min: 400, max: 3200, type: 'sine' }).start()
     this.synthLfo.amplitude.value = 0.15
     this.synthLfo.connect(this.synthFilter.frequency)
 
-    // Tone.js Instruments
+    // Main Tone.js Synth Engines
     this.polySynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: 'fatsawtooth', count: 3, spread: 18 },
       envelope: { attack: 0.04, decay: 0.3, sustain: 0.6, release: 0.6 },
     })
     this.polySynth.maxPolyphony = 12
-    this.polySynth.connect(this.synthFilter)
+    this.polySynth.connect(this.synthHpf)
 
     this.fmSynth = new Tone.PolySynth(Tone.FMSynth, {
       harmonicity: 3,
@@ -179,7 +216,7 @@ class KolaAudioEngine {
       modulationEnvelope: { attack: 0.01, decay: 0.35, sustain: 0.1, release: 0.4 },
     })
     this.fmSynth.maxPolyphony = 10
-    this.fmSynth.connect(this.synthFilter)
+    this.fmSynth.connect(this.synthHpf)
 
     this.duoSynth = new Tone.PolySynth(Tone.AMSynth, {
       harmonicity: 2,
@@ -188,7 +225,7 @@ class KolaAudioEngine {
       modulation: { type: 'sawtooth' },
     })
     this.duoSynth.maxPolyphony = 10
-    this.duoSynth.connect(this.synthFilter)
+    this.duoSynth.connect(this.synthHpf)
 
     this.monoSynth = new Tone.MonoSynth({
       oscillator: { type: 'sawtooth' },
@@ -203,7 +240,28 @@ class KolaAudioEngine {
         octaves: 3,
       },
     })
-    this.monoSynth.connect(this.synthFilter)
+    this.monoSynth.connect(this.synthHpf)
+
+    // Dedicated Juno-106 / SH-101 Sub-Oscillator (-1 Octave)
+    this.subGain = new Tone.Gain(0.25)
+    this.subSynth = new Tone.PolySynth(Tone.Synth, {
+      oscillator: { type: 'square' },
+      envelope: { attack: 0.01, decay: 0.3, sustain: 0.7, release: 0.5 },
+    })
+    this.subSynth.maxPolyphony = 8
+    this.subSynth.connect(this.subGain)
+    this.subGain.connect(this.synthHpf)
+
+    // Dedicated Analog Noise Layer
+    this.noiseGain = new Tone.Gain(0)
+    this.noiseEnv = new Tone.AmplitudeEnvelope({
+      attack: 0.005,
+      decay: 0.25,
+      sustain: 0.2,
+      release: 0.25,
+    })
+    this.noiseSource = new Tone.Noise('pink').start()
+    this.noiseSource.chain(this.noiseEnv, this.noiseGain, this.synthHpf)
 
     // Metronome
     this.metroHigh = new Tone.Synth({
@@ -225,7 +283,6 @@ class KolaAudioEngine {
       }
       const pos = Tone.getTransport().position.toString().split(':')
       const sixteenths = Math.floor(parseFloat(pos[2] || '0') * 2)
-      // Higher amount = faster stutter chopping
       const mod = this.stutterAmount > 0.72 ? 2 : this.stutterAmount > 0.38 ? 4 : 8
       const isMuted = sixteenths % mod >= mod / 2
       const targetGain = isMuted ? Math.max(0.02, 1 - this.stutterAmount * 0.98) : 1
@@ -271,7 +328,6 @@ class KolaAudioEngine {
     const semitones = pad.pitch + (options?.pitchOffset ?? 0)
     const playbackRate = Math.pow(2, semitones / 12)
 
-    // Choke group stops other voices in same group; retriggering same pad in loop mode toggles or restarts
     if (pad.chokeGroup > 0) {
       this.activeVoices
         .filter((v) => v.chokeGroup === pad.chokeGroup)
@@ -311,11 +367,10 @@ class KolaAudioEngine {
       source.loopEnd = trimEndSec
     }
 
-    // Tone filter (Koala-style DJ tone knob: <0 LPF, >0 HPF)
     const filter = ctx.createBiquadFilter()
     if (pad.tone < -0.04) {
       filter.type = 'lowpass'
-      const norm = 1 + pad.tone // 0..1
+      const norm = 1 + pad.tone
       filter.frequency.setValueAtTime(180 * Math.pow(110, norm), now)
       filter.Q.setValueAtTime(1.2, now)
     } else if (pad.tone > 0.04) {
@@ -346,7 +401,6 @@ class KolaAudioEngine {
     source.connect(filter)
     filter.connect(panner)
     panner.connect(gainNode)
-    // Route into Tone.js samplerBus
     const samplerInput = (this.samplerBus.input as unknown as AudioNode)
     gainNode.connect(samplerInput)
 
@@ -414,45 +468,121 @@ class KolaAudioEngine {
   getActivePlayheads(): PadPlayheadInfo[] {
     if (!this.initialized) return []
     const now = this.getRawContext().currentTime
-    return this.activeVoices
-      .map((v) => {
-        const elapsed = Math.max(0, now - v.startTime)
-        const ratio = v.duration > 0 ? elapsed / v.duration : 0
-        const progress = v.loop ? ratio % 1 : Math.min(1, ratio)
-        return { padId: v.padId, progress }
-      })
+    return this.activeVoices.map((v) => {
+      const elapsed = Math.max(0, now - v.startTime)
+      const ratio = v.duration > 0 ? elapsed / v.duration : 0
+      const progress = v.loop ? ratio % 1 : Math.min(1, ratio)
+      return { padId: v.padId, progress }
+    })
   }
 
-  // ==================== TONE.JS SYNTH ENGINE ====================
+  // ==================== UPGRADED TONE.JS SYNTH ENGINE ====================
+
+  private applyLfoAndWheels(): void {
+    if (!this.initialized || !this.currentSynthParams) return
+    const p = this.currentSynthParams
+    const effectiveDepth = Math.min(1, p.lfoDepth + this.modWheelAmount * 0.65)
+
+    this.synthLfo.type = p.lfoWaveform
+    this.synthLfo.frequency.rampTo(p.lfoRate, 0.05)
+
+    if (p.lfoTarget === 'filter') {
+      const minF = Math.max(70, p.filterCutoff * (1 - effectiveDepth * 0.78))
+      const maxF = Math.min(16000, p.filterCutoff * (1 + effectiveDepth * 1.5))
+      this.synthLfo.min = minF
+      this.synthLfo.max = maxF
+      this.synthLfo.amplitude.rampTo(effectiveDepth, 0.05)
+      this.synthVibrato.wet.rampTo(0, 0.04)
+      this.synthTremolo.wet.rampTo(0, 0.04)
+    } else if (p.lfoTarget === 'pitch') {
+      this.synthLfo.amplitude.rampTo(0, 0.04)
+      this.synthVibrato.frequency.rampTo(p.lfoRate, 0.04)
+      this.synthVibrato.depth.rampTo(Math.min(1, 0.1 + effectiveDepth * 0.75), 0.04)
+      this.synthVibrato.wet.rampTo(effectiveDepth > 0.01 ? 1 : 0, 0.04)
+      this.synthTremolo.wet.rampTo(0, 0.04)
+    } else {
+      // amp tremolo
+      this.synthLfo.amplitude.rampTo(0, 0.04)
+      this.synthVibrato.wet.rampTo(0, 0.04)
+      this.synthTremolo.frequency.rampTo(p.lfoRate, 0.04)
+      this.synthTremolo.depth.rampTo(effectiveDepth * 0.85, 0.04)
+      this.synthTremolo.wet.rampTo(effectiveDepth > 0.01 ? 1 : 0, 0.04)
+    }
+  }
+
+  setPitchBend(semitones: number): void {
+    this.pitchBendSemitones = Math.max(-2, Math.min(2, semitones))
+    if (!this.initialized) return
+    this.synthPitchShift.pitch = this.pitchBendSemitones
+  }
+
+  setModWheel(amount: number): void {
+    this.modWheelAmount = Math.max(0, Math.min(1, amount))
+    this.applyLfoAndWheels()
+  }
 
   applySynthParams(params: SynthParams): void {
     this.currentSynthParams = params
     if (!this.initialized) return
 
     this.synthBus.gain.rampTo(Tone.dbToGain(params.volume), 0.04)
+
+    // Sub-Oscillator & Noise Mixer
+    this.subGain.gain.rampTo(params.subLevel * 0.55, 0.03)
+    this.noiseGain.gain.rampTo(params.noiseLevel * 0.35, 0.03)
+    this.noiseEnv.set({
+      attack: Math.max(0.004, params.attack),
+      decay: Math.max(0.03, params.decay),
+      sustain: params.sustain * 0.45,
+      release: Math.max(0.04, params.release),
+    })
+
+    // Juno HPF + 24dB Ladder VCF
+    this.synthHpf.frequency.rampTo(HPF_FREQS[params.hpfLevel], 0.03)
     this.synthFilter.type = params.filterType
     this.synthFilter.frequency.rampTo(params.filterCutoff, 0.04)
     this.synthFilter.Q.rampTo(params.filterResonance, 0.04)
 
-    // LFO sweep range around filter cutoff
-    this.synthLfo.frequency.rampTo(params.lfoRate, 0.05)
-    const minF = Math.max(80, params.filterCutoff * (1 - params.lfoDepth * 0.78))
-    const maxF = Math.min(16000, params.filterCutoff * (1 + params.lfoDepth * 1.4))
-    this.synthLfo.min = minF
-    this.synthLfo.max = maxF
-    this.synthLfo.amplitude.rampTo(params.lfoDepth, 0.05)
+    // LFO Routing Matrix
+    this.applyLfoAndWheels()
+
+    // Iconic Roland Juno-106 Chorus I / II / I+II
+    if (params.junoChorus === 'off') {
+      this.synthChorus.wet.rampTo(0, 0.04)
+    } else if (params.junoChorus === 'I') {
+      this.synthChorus.frequency.rampTo(0.52, 0.05)
+      this.synthChorus.depth = 0.55
+      this.synthChorus.wet.rampTo(0.45, 0.04)
+    } else if (params.junoChorus === 'II') {
+      this.synthChorus.frequency.rampTo(0.86, 0.05)
+      this.synthChorus.depth = 0.8
+      this.synthChorus.wet.rampTo(0.65, 0.04)
+    } else {
+      // I+II lush stereo swirl
+      this.synthChorus.frequency.rampTo(1.35, 0.05)
+      this.synthChorus.depth = 0.95
+      this.synthChorus.wet.rampTo(0.8, 0.04)
+    }
 
     this.synthDrive.distortion = 0.2 + params.drive * 0.8
-    this.synthDrive.wet.rampTo(params.drive * 0.75, 0.04)
-    this.synthChorus.wet.rampTo(params.chorusMix, 0.04)
+    this.synthDrive.wet.rampTo(params.drive * 0.78, 0.04)
     this.synthDelay.delayTime.value = params.delayTime
     this.synthDelay.wet.rampTo(params.delayMix, 0.04)
     this.synthReverb.wet.rampTo(params.reverbMix, 0.04)
 
-    // Update underlying Tone instruments
+    // Update Instruments
     this.polySynth.set({
       oscillator: { type: params.oscType as never },
       detune: params.detune,
+      envelope: {
+        attack: params.attack,
+        decay: params.decay,
+        sustain: params.sustain,
+        release: params.release,
+      },
+    })
+
+    this.subSynth.set({
       envelope: {
         attack: params.attack,
         decay: params.decay,
@@ -501,9 +631,9 @@ class KolaAudioEngine {
         release: params.release,
       },
       filterEnvelope: {
-        attack: Math.max(0.005, params.attack * 0.8),
-        decay: params.decay,
-        sustain: params.sustain * 0.5,
+        attack: Math.max(0.004, params.attack * 0.7),
+        decay: params.filterDecay,
+        sustain: params.sustain * 0.35,
         release: params.release,
         baseFrequency: Math.max(60, params.filterCutoff * 0.45),
         octaves: Math.max(0.2, params.filterEnvAmount),
@@ -515,34 +645,58 @@ class KolaAudioEngine {
     }
   }
 
+  private subNoteOf(note: string): string {
+    const midi = Tone.Frequency(note).toMidi()
+    return Tone.Frequency(Math.max(24, midi - 12), 'midi').toNote()
+  }
+
+  private triggerFilterKick(time: number): void {
+    const p = this.currentSynthParams
+    if (!p || p.engine === 'mono' || p.filterEnvAmount <= 0.15) return
+    if (p.lfoTarget === 'filter' && (p.lfoDepth + this.modWheelAmount) > 0.2) return
+    const base = Math.max(80, p.filterCutoff)
+    const peak = Math.min(16500, base * Math.pow(2, p.filterEnvAmount * 0.7))
+    try {
+      this.synthFilter.frequency.cancelScheduledValues(time)
+      this.synthFilter.frequency.setValueAtTime(base, time)
+      this.synthFilter.frequency.linearRampToValueAtTime(peak, time + Math.max(0.006, p.attack * 0.6))
+      this.synthFilter.frequency.exponentialRampToValueAtTime(base, time + Math.max(0.05, p.filterDecay))
+    } catch {
+      // safe fallback
+    }
+  }
+
   private triggerEngineAttack(note: string, velocity = 0.85, time?: number): void {
     if (!this.initialized || !this.currentSynthParams) return
-    const engine = this.currentSynthParams.engine
+    const p = this.currentSynthParams
     const t = time ?? Tone.now()
-    if (engine === 'poly') {
-      this.polySynth.triggerAttack(note, t, velocity)
-    } else if (engine === 'fm') {
-      this.fmSynth.triggerAttack(note, t, velocity)
-    } else if (engine === 'duo') {
-      this.duoSynth.triggerAttack(note, t, velocity)
-    } else {
-      this.monoSynth.triggerAttack(note, t, velocity)
+
+    if (p.engine === 'poly') this.polySynth.triggerAttack(note, t, velocity)
+    else if (p.engine === 'fm') this.fmSynth.triggerAttack(note, t, velocity)
+    else if (p.engine === 'duo') this.duoSynth.triggerAttack(note, t, velocity)
+    else this.monoSynth.triggerAttack(note, t, velocity)
+
+    if (p.subLevel > 0.02) {
+      this.subSynth.triggerAttack(this.subNoteOf(note), t, velocity)
     }
+    if (p.noiseLevel > 0.01) {
+      this.noiseEnv.triggerAttack(t, velocity)
+    }
+    this.triggerFilterKick(t)
   }
 
   private triggerEngineRelease(note: string, time?: number): void {
     if (!this.initialized || !this.currentSynthParams) return
-    const engine = this.currentSynthParams.engine
+    const p = this.currentSynthParams
     const t = time ?? Tone.now()
-    if (engine === 'poly') {
-      this.polySynth.triggerRelease(note, t)
-    } else if (engine === 'fm') {
-      this.fmSynth.triggerRelease(note, t)
-    } else if (engine === 'duo') {
-      this.duoSynth.triggerRelease(note, t)
-    } else {
-      this.monoSynth.triggerRelease(t)
-    }
+
+    if (p.engine === 'poly') this.polySynth.triggerRelease(note, t)
+    else if (p.engine === 'fm') this.fmSynth.triggerRelease(note, t)
+    else if (p.engine === 'duo') this.duoSynth.triggerRelease(note, t)
+    else this.monoSynth.triggerRelease(t)
+
+    this.subSynth.triggerRelease(this.subNoteOf(note), t)
+    this.noiseEnv.triggerRelease(t)
   }
 
   triggerSynthAttackRelease(
@@ -552,17 +706,21 @@ class KolaAudioEngine {
     velocity = 0.85
   ): void {
     if (!this.initialized || !this.currentSynthParams) return
-    const engine = this.currentSynthParams.engine
+    const p = this.currentSynthParams
     const t = time ?? Tone.now()
-    if (engine === 'poly') {
-      this.polySynth.triggerAttackRelease(note, duration, t, velocity)
-    } else if (engine === 'fm') {
-      this.fmSynth.triggerAttackRelease(note, duration, t, velocity)
-    } else if (engine === 'duo') {
-      this.duoSynth.triggerAttackRelease(note, duration, t, velocity)
-    } else {
-      this.monoSynth.triggerAttackRelease(note, duration, t, velocity)
+
+    if (p.engine === 'poly') this.polySynth.triggerAttackRelease(note, duration, t, velocity)
+    else if (p.engine === 'fm') this.fmSynth.triggerAttackRelease(note, duration, t, velocity)
+    else if (p.engine === 'duo') this.duoSynth.triggerAttackRelease(note, duration, t, velocity)
+    else this.monoSynth.triggerAttackRelease(note, duration, t, velocity)
+
+    if (p.subLevel > 0.02) {
+      this.subSynth.triggerAttackRelease(this.subNoteOf(note), duration, t, velocity)
     }
+    if (p.noiseLevel > 0.01) {
+      this.noiseEnv.triggerAttackRelease(duration, t, velocity)
+    }
+    this.triggerFilterKick(t)
   }
 
   noteOn(note: string, velocity = 0.88): void {
@@ -597,7 +755,9 @@ class KolaAudioEngine {
     this.polySynth.releaseAll()
     this.fmSynth.releaseAll()
     this.duoSynth.releaseAll()
+    this.subSynth.releaseAll()
     this.monoSynth.triggerRelease()
+    this.noiseEnv.triggerRelease()
   }
 
   private ensureArpRunning(): void {
@@ -613,7 +773,7 @@ class KolaAudioEngine {
       if (mode === 'random') {
         chosen = notes[Math.floor(Math.random() * notes.length)]
       } else if (mode === 'down') {
-        const idx = (notes.length - 1 - (this.arpIndex % notes.length))
+        const idx = notes.length - 1 - (this.arpIndex % notes.length)
         chosen = notes[idx]
         this.arpIndex++
       } else if (mode === 'updown') {
@@ -650,6 +810,56 @@ class KolaAudioEngine {
     this.arpDirection = 1
   }
 
+  // ==================== STRUDEL MINI-NOTATION LIVE ENGINE ====================
+
+  updateStrudelCode(code: string): void {
+    this.strudelCode = code
+  }
+
+  startStrudelLoop(code: string, bpm: number, onStep: (step: number, tokenIndex: number) => void): void {
+    this.stopStrudelLoop()
+    this.strudelCode = code
+    this.strudelStep = 0
+    this.strudelCycle = 0
+    this.strudelOnStep = onStep
+
+    const stepMs = (60 / Math.max(40, Math.min(220, bpm)) / 4) * 1000
+    const tick = () => {
+      if (!this.initialized) return
+      const slots = compileStrudelPattern(this.strudelCode, this.strudelCycle, 16)
+      const slot = slots[this.strudelStep]
+      this.strudelOnStep?.(this.strudelStep, slot.tokenIndex)
+
+      if (slot && slot.notes.length > 0) {
+        const durSec = Math.max(0.06, (slot.durationSteps * stepMs) / 1000 * 0.9)
+        if (this.currentSynthParams?.engine === 'mono') {
+          this.triggerSynthAttackRelease(slot.notes[0], durSec, undefined, slot.velocity)
+        } else {
+          slot.notes.forEach((n) =>
+            this.triggerSynthAttackRelease(n, durSec, undefined, slot.velocity)
+          )
+        }
+      }
+
+      this.strudelStep = (this.strudelStep + 1) % 16
+      if (this.strudelStep === 0) {
+        this.strudelCycle++
+      }
+    }
+
+    tick()
+    this.strudelTimer = window.setInterval(tick, Math.max(50, stepMs))
+  }
+
+  stopStrudelLoop(): void {
+    if (this.strudelTimer !== null) {
+      window.clearInterval(this.strudelTimer)
+      this.strudelTimer = null
+    }
+    this.strudelStep = 0
+    this.strudelCycle = 0
+  }
+
   // ==================== PERFORM FX BUS (KOALA PUNCH-IN) ====================
 
   applyPerformFx(fx: PerformFxState): void {
@@ -660,7 +870,6 @@ class KolaAudioEngine {
       this.fxStutterGain.gain.rampTo(1, 0.02)
     }
 
-    // LPF sweep: 0 -> 20000 Hz, 1 -> 150 Hz
     const lpfAmt = fx.lpf.amount
     if (lpfAmt <= 0.02) {
       this.fxLpf.frequency.rampTo(20000, 0.04)
@@ -671,7 +880,6 @@ class KolaAudioEngine {
       this.fxLpf.Q.rampTo(1.5 + lpfAmt * 7.5, 0.03)
     }
 
-    // HPF sweep: 0 -> 20 Hz, 1 -> 4600 Hz
     const hpfAmt = fx.hpf.amount
     if (hpfAmt <= 0.02) {
       this.fxHpf.frequency.rampTo(20, 0.04)
@@ -713,11 +921,8 @@ class KolaAudioEngine {
     this.transportEventId = Tone.getTransport().scheduleRepeat((time) => {
       const step = this.currentStep % this.patternLength
       if (this.metronomeEnabled && step % 4 === 0) {
-        if (step === 0) {
-          this.metroHigh.triggerAttackRelease('C6', '32n', time)
-        } else {
-          this.metroLow.triggerAttackRelease('G5', '32n', time)
-        }
+        if (step === 0) this.metroHigh.triggerAttackRelease('C6', '32n', time)
+        else this.metroLow.triggerAttackRelease('G5', '32n', time)
       }
       this.stepCallback?.(step, time)
       this.currentStep = (this.currentStep + 1) % this.patternLength
@@ -736,7 +941,7 @@ class KolaAudioEngine {
     this.releaseAllSynthNotes()
   }
 
-  // ==================== RECORDING (MIC, RESAMPLE MASTER, BOUNCE SYNTH) ====================
+  // ==================== RECORDING (MIC, RESAMPLE, SYNTH->PAD) ====================
 
   async startResample(source: 'master' | 'synth'): Promise<void> {
     if (!this.initialized) return
@@ -790,8 +995,6 @@ class KolaAudioEngine {
     const arrayBuf = await file.arrayBuffer()
     return await this.getRawContext().decodeAudioData(arrayBuf)
   }
-
-  // ==================== METERING & VISUALIZERS ====================
 
   getWaveformValues(): Float32Array {
     if (!this.initialized) return new Float32Array(64)
