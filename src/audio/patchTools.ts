@@ -28,6 +28,8 @@ export function morphSynthParams(a: SynthParams, b: SynthParams, t: number): Syn
           ? b.presetName
           : `${a.presetName.slice(0, 10)} ⇄ ${b.presetName.slice(0, 10)}`,
     detune: Math.round(lerp(a.detune, b.detune, m)),
+    osc2Level: Number(lerp(a.osc2Level ?? 0, b.osc2Level ?? 0, m).toFixed(2)),
+    osc2Semi: Math.round(lerp(a.osc2Semi ?? 7, b.osc2Semi ?? 7, m)),
     subLevel: Number(lerp(a.subLevel, b.subLevel, m).toFixed(2)),
     noiseLevel: Number(lerp(a.noiseLevel, b.noiseLevel, m).toFixed(2)),
     sampleStart: Number(lerp(a.sampleStart ?? 0, b.sampleStart ?? 0, m).toFixed(2)),

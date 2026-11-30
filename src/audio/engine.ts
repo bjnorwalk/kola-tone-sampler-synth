@@ -101,6 +101,8 @@ class KolaAudioEngine {
   private fmSynth!: Tone.PolySynth<Tone.FMSynth>
   private duoSynth!: Tone.PolySynth<Tone.AMSynth>
   private monoSynth!: Tone.MonoSynth
+  private osc2Synth!: Tone.PolySynth<Tone.Synth>
+  private osc2Gain!: Tone.Gain
   private subSynth!: Tone.PolySynth<Tone.Synth>
   private subGain!: Tone.Gain
   private noiseSource!: Tone.Noise
@@ -276,6 +278,16 @@ class KolaAudioEngine {
     })
     this.monoSynth.connect(this.synthHpf)
 
+    // Independent OSC 2 (intervals, fifths, octaves, detuned dual-osc layer)
+    this.osc2Gain = new Tone.Gain(0)
+    this.osc2Synth = new Tone.PolySynth(Tone.Synth, {
+      oscillator: { type: 'sawtooth' },
+      envelope: { attack: 0.015, decay: 0.35, sustain: 0.6, release: 0.5 },
+    })
+    this.osc2Synth.maxPolyphony = 10
+    this.osc2Synth.connect(this.osc2Gain)
+    this.osc2Gain.connect(this.synthHpf)
+
     // Dedicated Juno-106 / SH-101 Sub-Oscillator (-1 Octave)
     this.subGain = new Tone.Gain(0.25)
     this.subSynth = new Tone.PolySynth(Tone.Synth, {
@@ -362,7 +374,11 @@ class KolaAudioEngine {
     const now = options?.time ?? ctx.currentTime
     const velocity = options?.velocity ?? 1
     const semitones = pad.pitch + (options?.pitchOffset ?? 0)
-    const playbackRate = Math.pow(2, semitones / 12)
+    const bpmScale =
+      pad.bpmSync && pad.originalBpm && pad.originalBpm > 0
+        ? Math.max(0.5, Math.min(2.0, (Tone.getTransport().bpm.value || 92) / pad.originalBpm))
+        : 1
+    const playbackRate = Math.pow(2, semitones / 12) * bpmScale
 
     if (pad.chokeGroup > 0) {
       this.activeVoices
@@ -513,10 +529,27 @@ class KolaAudioEngine {
 
   // ==================== UPGRADED TONE.JS SYNTH ENGINE ====================
 
+  private computeLfoHz(p: SynthParams): number {
+    if (p.lfoSync) {
+      const bpm = Tone.getTransport().bpm.value || 92
+      const beatsPerSec = bpm / 60
+      const div = p.lfoDivision ?? '8n'
+      const mult: Record<string, number> = {
+        '2n': 0.5,
+        '4n': 1,
+        '8n': 2,
+        '8n.': 4 / 3,
+        '16n': 4,
+      }
+      return Math.max(0.1, Math.min(20, beatsPerSec * (mult[div] ?? 2)))
+    }
+    return clampNum(p.lfoRate, 0.05, 20, 1.5)
+  }
+
   private applyLfoAndWheels(): void {
     if (!this.initialized || !this.currentSynthParams) return
     const p = this.currentSynthParams
-    const lfoRate = clampNum(p.lfoRate, 0.05, 20, 1.5)
+    const lfoRate = this.computeLfoHz(p)
     const lfoDepth = clampNum(p.lfoDepth, 0, 1, 0.15)
     const effectiveDepth = Math.max(0, Math.min(1, lfoDepth + this.modWheelAmount * 0.65))
     const lfoTarget = p.lfoTarget ?? 'filter'
@@ -569,6 +602,8 @@ class KolaAudioEngine {
     if (!this.initialized) return
 
     const volume = clampNum(params.volume, -36, 6, -6)
+    const osc2Level = clampNum(params.osc2Level, 0, 1, 0)
+    const osc2Type = params.osc2Type ?? 'sawtooth'
     const subLevel = clampNum(params.subLevel, 0, 1, 0.25)
     const noiseLevel = clampNum(params.noiseLevel, 0, 1, 0)
     const attack = clampNum(params.attack, 0.002, 2.5, 0.02)
@@ -593,7 +628,8 @@ class KolaAudioEngine {
 
     safeRamp(this.synthBus.gain, Tone.dbToGain(volume), 0.04)
 
-    // Sub-Oscillator & Noise Mixer
+    // OSC 2, Sub-Oscillator & Noise Mixer
+    safeRamp(this.osc2Gain.gain, osc2Level * 0.65, 0.03)
     safeRamp(this.subGain.gain, subLevel * 0.55, 0.03)
     safeRamp(this.noiseGain.gain, noiseLevel * 0.35, 0.03)
     safeCall(() => {
@@ -650,6 +686,7 @@ class KolaAudioEngine {
     const voiceChanged =
       !prev ||
       prev.oscType !== oscType ||
+      prev.osc2Type !== osc2Type ||
       prev.detune !== detune ||
       prev.attack !== attack ||
       prev.decay !== decay ||
@@ -669,6 +706,14 @@ class KolaAudioEngine {
         this.polySynth.set({
           oscillator: { type: oscType as never },
           detune,
+          envelope: { attack, decay, sustain, release },
+        })
+      })
+
+      safeCall(() => {
+        this.osc2Synth.set({
+          oscillator: { type: osc2Type as never },
+          detune: -detune * 0.6,
           envelope: { attack, decay, sustain, release },
         })
       })
@@ -725,9 +770,13 @@ class KolaAudioEngine {
     }
   }
 
-  private subNoteOf(note: string): string {
+  private transposeNote(note: string, semitones: number): string {
     const midi = Tone.Frequency(note).toMidi()
-    return Tone.Frequency(Math.max(24, midi - 12), 'midi').toNote()
+    return Tone.Frequency(Math.max(24, Math.min(108, midi + semitones)), 'midi').toNote()
+  }
+
+  private subNoteOf(note: string): string {
+    return this.transposeNote(note, -12)
   }
 
   private triggerFilterKick(time: number): void {
@@ -875,6 +924,9 @@ class KolaAudioEngine {
     else if (p.engine === 'duo') this.duoSynth.triggerAttack(note, t, velocity)
     else this.monoSynth.triggerAttack(note, t, velocity)
 
+    if ((p.osc2Level ?? 0) > 0.02) {
+      this.osc2Synth.triggerAttack(this.transposeNote(note, p.osc2Semi ?? 7), t, velocity)
+    }
     if (p.subLevel > 0.02) {
       this.subSynth.triggerAttack(this.subNoteOf(note), t, velocity)
     }
@@ -895,6 +947,7 @@ class KolaAudioEngine {
     else if (p.engine === 'duo') this.duoSynth.triggerRelease(note, t)
     else this.monoSynth.triggerRelease(t)
 
+    this.osc2Synth.triggerRelease(this.transposeNote(note, p.osc2Semi ?? 7), t)
     this.subSynth.triggerRelease(this.subNoteOf(note), t)
     this.noiseEnv.triggerRelease(t)
   }
@@ -917,6 +970,14 @@ class KolaAudioEngine {
     else if (p.engine === 'duo') this.duoSynth.triggerAttackRelease(note, duration, t, velocity)
     else this.monoSynth.triggerAttackRelease(note, duration, t, velocity)
 
+    if ((p.osc2Level ?? 0) > 0.02) {
+      this.osc2Synth.triggerAttackRelease(
+        this.transposeNote(note, p.osc2Semi ?? 7),
+        duration,
+        t,
+        velocity
+      )
+    }
     if (p.subLevel > 0.02) {
       this.subSynth.triggerAttackRelease(this.subNoteOf(note), duration, t, velocity)
     }
@@ -957,6 +1018,7 @@ class KolaAudioEngine {
     this.stopArpLoop()
     ;[...this.activeSampleSynthVoices].forEach((v) => v.release())
     this.polySynth.releaseAll()
+    this.osc2Synth.releaseAll()
     this.fmSynth.releaseAll()
     this.duoSynth.releaseAll()
     this.subSynth.releaseAll()
@@ -1113,6 +1175,9 @@ class KolaAudioEngine {
     Tone.getTransport().swingSubdivision = '16n'
     this.patternLength = length
     this.metronomeEnabled = metronome
+    if (this.currentSynthParams?.lfoSync) {
+      this.applyLfoAndWheels()
+    }
   }
 
   startSequencer(onStep: StepCallback): void {

@@ -10,6 +10,8 @@ import {
   Bell,
   Hand,
   Sparkles,
+  Usb,
+  RotateCcw,
 } from 'lucide-react'
 import {
   BANKS,
@@ -39,7 +41,7 @@ import {
 } from './audio/starterKits'
 import { loadSamplePack, PACK_LABELS } from './audio/userSamplePacks'
 import { SYNTH_PRESETS } from './audio/synthPresets'
-import { STRUDEL_PRESETS } from './audio/strudelMini'
+import { compileStrudelPattern, STRUDEL_PRESETS } from './audio/strudelMini'
 import {
   decodePatchFromUrl,
   encodePatchToShareUrl,
@@ -49,11 +51,22 @@ import {
   stopPatchAudition,
 } from './audio/patchTools'
 import { DEMO_BEATS, createEmptyPattern } from './audio/demoBeats'
+import {
+  clearAllCustomPadAudio,
+  clearSessionState,
+  deleteCustomPadAudio,
+  loadAllCustomPadAudio,
+  loadSessionState,
+  saveCustomPadAudio,
+  saveSessionState,
+  type SavedPadOverride,
+} from './storage/projectStore'
 import { SamplerView } from './components/SamplerView'
 import { SynthView } from './components/SynthView'
 import { SequencerView } from './components/SequencerView'
 import { PerformView } from './components/PerformView'
 import { OledVisualizer } from './components/OledVisualizer'
+import { MidiLearnModal, type MidiTargetId } from './components/MidiLearnModal'
 
 const INITIAL_FX: PerformFxState = {
   stutter: { amount: 0, hold: false },
@@ -91,6 +104,7 @@ function buildInitialPatterns(): PatternData[] {
 }
 
 export function App() {
+  const initialSaved = useRef(loadSessionState())
   const [mode, setMode] = useState<AppMode>('sample')
   const [audioStarted, setAudioStarted] = useState(false)
   const [kitLoaded, setKitLoaded] = useState(false)
@@ -102,10 +116,16 @@ export function App() {
   const [playheads, setPlayheads] = useState<Record<string, number>>({})
   const [triggeredPadIds, setTriggeredPadIds] = useState<Record<string, boolean>>({})
 
-  // Synth State (default to Juno-106 Brass Pad)
-  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({
-    ...(SYNTH_PRESETS.find((p) => p.presetName === 'Juno-106 Brass Pad') ?? SYNTH_PRESETS[0]),
-  }))
+  // Synth State (restore saved patch or default to Juno-106 Brass Pad)
+  const [synthParams, setSynthParams] = useState<SynthParams>(() => {
+    const defaultPatch =
+      SYNTH_PRESETS.find((p) => p.presetName === 'Juno-106 Brass Pad') ?? SYNTH_PRESETS[0]
+    if (initialSaved.current?.synthParams) {
+      return { ...defaultPatch, ...initialSaved.current.synthParams }
+    }
+    return { ...defaultPatch }
+  })
+  const [morphAmount, setMorphAmount] = useState<number>(0)
   const [userPresets, setUserPresets] = useState<SynthParams[]>(() => {
     try {
       const saved = localStorage.getItem('kola-tone-user-patches-v1')
@@ -131,20 +151,48 @@ export function App() {
   const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D12')
 
   // Strudel Mini-Notation Live Coding State
-  const [strudelCode, setStrudelCode] = useState<string>(STRUDEL_PRESETS[0].code)
+  const [strudelCode, setStrudelCode] = useState<string>(
+    () => initialSaved.current?.strudelCode ?? STRUDEL_PRESETS[0].code
+  )
   const [isStrudelRunning, setIsStrudelRunning] = useState<boolean>(false)
   const [strudelStep, setStrudelStep] = useState<number>(0)
 
-  // Sequencer & Transport State
-  const [patterns, setPatterns] = useState<PatternData[]>(() => buildInitialPatterns())
-  const [activePatternIndex, setActivePatternIndex] = useState<number>(0)
+  // Sequencer, Song Chain & Transport State
+  const [patterns, setPatterns] = useState<PatternData[]>(
+    () => initialSaved.current?.patterns ?? buildInitialPatterns()
+  )
+  const [activePatternIndex, setActivePatternIndex] = useState<number>(
+    () => initialSaved.current?.activePatternIndex ?? 0
+  )
+  const [songModeEnabled, setSongModeEnabled] = useState<boolean>(
+    () => initialSaved.current?.songModeEnabled ?? false
+  )
+  const [songChain, setSongChain] = useState<number[]>(
+    () => initialSaved.current?.songChain ?? [0, 0, 1, 2]
+  )
+  const [songChainIndex, setSongChainIndex] = useState<number>(0)
+  const [isExportingWav, setIsExportingWav] = useState<boolean>(false)
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
   const [currentStep, setCurrentStep] = useState<number>(0)
-  const [bpm, setBpm] = useState<number>(92)
-  const [swing, setSwing] = useState<number>(0.28)
+  const [bpm, setBpm] = useState<number>(() => initialSaved.current?.bpm ?? 92)
+  const [swing, setSwing] = useState<number>(() => initialSaved.current?.swing ?? 0.28)
   const [metronome, setMetronome] = useState<boolean>(false)
   const [isOverdubRec, setIsOverdubRec] = useState<boolean>(false)
   const [masterVol, setMasterVol] = useState<number>(0)
+
+  // Hardware MIDI Learn State
+  const [midiModalOpen, setMidiModalOpen] = useState<boolean>(false)
+  const [midiDevices, setMidiDevices] = useState<string[]>([])
+  const [midiMappings, setMidiMappings] = useState<Partial<Record<MidiTargetId, number>>>(() => {
+    try {
+      const raw = localStorage.getItem('kola-tone-midi-cc-v1')
+      return raw ? (JSON.parse(raw) as Partial<Record<MidiTargetId, number>>) : {}
+    } catch {
+      return {}
+    }
+  })
+  const [learningTarget, setLearningTarget] = useState<MidiTargetId | null>(null)
+  const [lastCcEvent, setLastCcEvent] = useState<{ cc: number; value: number } | null>(null)
 
   // Perform FX State
   const [fxState, setFxState] = useState<PerformFxState>(INITIAL_FX)
@@ -176,6 +224,16 @@ export function App() {
   isOverdubRef.current = isOverdubRec
   const synthParamsRef = useRef(synthParams)
   synthParamsRef.current = synthParams
+  const songModeRef = useRef(songModeEnabled)
+  songModeRef.current = songModeEnabled
+  const songChainRef = useRef(songChain)
+  songChainRef.current = songChain
+  const songChainIdxRef = useRef(songChainIndex)
+  songChainIdxRef.current = songChainIndex
+  const midiMappingsRef = useRef(midiMappings)
+  midiMappingsRef.current = midiMappings
+  const learningTargetRef = useRef(learningTarget)
+  learningTargetRef.current = learningTarget
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -202,15 +260,16 @@ export function App() {
     }
   }, [showToast])
 
-  // Load user's curated audio packs (A: EP-40 Riddim, B: Aeoner OP-1 Field, C: Snapspack, D: Dub FX + 4 open capture slots)
+  // Load user's curated audio packs + restore saved custom IndexedDB pads & pad settings
   useEffect(() => {
     let cancelled = false
     async function loadInitialKits() {
-      const [ep40, aeoner, snapspack, dub] = await Promise.all([
+      const [ep40, aeoner, snapspack, dub, customStored] = await Promise.all([
         loadSamplePack('ep40'),
         loadSamplePack('aeoner'),
         loadSamplePack('snapspack'),
         loadSamplePack('dub'),
+        loadAllCustomPadAudio(),
       ])
       if (cancelled) return
 
@@ -222,25 +281,80 @@ export function App() {
       snapspack.forEach((s) => audioEngine.setPadBuffer(`C${s.padIndex}`, s.buffer))
       dub.forEach((s) => audioEngine.setPadBuffer(`D${s.padIndex}`, s.buffer))
 
+      // Decode any persisted custom user recordings/imports from IndexedDB
+      const decodedCustom = new Map<string, { name: string; color: string; buffer: AudioBuffer }>()
+      if (customStored.length > 0) {
+        const decoderCtx = new OfflineAudioContext(2, 1, 44100)
+        for (const item of customStored) {
+          try {
+            const ab = await item.wavBlob.arrayBuffer()
+            const audioBuf = await decoderCtx.decodeAudioData(ab)
+            audioEngine.setPadBuffer(item.padId, audioBuf)
+            decodedCustom.set(item.padId, {
+              name: item.name,
+              color: item.color,
+              buffer: audioBuf,
+            })
+          } catch {
+            // ignore corrupted entry
+          }
+        }
+      }
+      if (cancelled) return
+
+      const savedOverrides = initialSaved.current?.padOverrides ?? {}
+
       setPads((prev) =>
         prev.map((pad) => {
+          let nextPad = pad
           if (pad.bank === 'A') {
             const match = bankA.find((s) => s.padIndex === pad.index)
-            if (match) return hydratePadWithSample(pad, match)
-          }
-          if (pad.bank === 'B') {
+            if (match) nextPad = hydratePadWithSample(pad, match)
+          } else if (pad.bank === 'B') {
             const match = aeoner.find((s) => s.padIndex === pad.index)
-            if (match) return hydratePadWithSample(pad, match)
-          }
-          if (pad.bank === 'C') {
+            if (match) nextPad = hydratePadWithSample(pad, match)
+          } else if (pad.bank === 'C') {
             const match = snapspack.find((s) => s.padIndex === pad.index)
-            if (match) return hydratePadWithSample(pad, match)
-          }
-          if (pad.bank === 'D') {
+            if (match) nextPad = hydratePadWithSample(pad, match)
+          } else if (pad.bank === 'D') {
             const match = dub.find((s) => s.padIndex === pad.index)
-            if (match) return hydratePadWithSample(pad, match)
+            if (match) nextPad = hydratePadWithSample(pad, match)
           }
-          return pad
+
+          const customHit = decodedCustom.get(pad.id)
+          if (customHit) {
+            nextPad = {
+              ...nextPad,
+              name: customHit.name,
+              color: customHit.color,
+              hasSample: true,
+              duration: customHit.buffer.duration,
+              peaks: extractPeaks(customHit.buffer, 96),
+            }
+          }
+
+          const ov = savedOverrides[pad.id]
+          if (ov && nextPad.hasSample) {
+            nextPad = {
+              ...nextPad,
+              name: ov.name,
+              color: ov.color,
+              trimStart: ov.trimStart,
+              trimEnd: ov.trimEnd,
+              pitch: ov.pitch,
+              volume: ov.volume,
+              pan: ov.pan,
+              tone: ov.tone,
+              attack: ov.attack,
+              release: ov.release,
+              reverse: ov.reverse,
+              playMode: ov.playMode,
+              chokeGroup: ov.chokeGroup,
+              bpmSync: ov.bpmSync ?? nextPad.bpmSync,
+              originalBpm: ov.originalBpm ?? nextPad.originalBpm,
+            }
+          }
+          return nextPad
         })
       )
       setKitLoaded(true)
@@ -250,6 +364,60 @@ export function App() {
       cancelled = true
     }
   }, [])
+
+  // Auto-save beat session to localStorage (debounced 800ms) once kits are loaded
+  useEffect(() => {
+    if (!kitLoaded) return
+    const timer = window.setTimeout(() => {
+      const padOverrides: Record<string, SavedPadOverride> = {}
+      pads.forEach((p) => {
+        if (!p.hasSample) return
+        padOverrides[p.id] = {
+          id: p.id,
+          name: p.name,
+          color: p.color,
+          trimStart: p.trimStart,
+          trimEnd: p.trimEnd,
+          pitch: p.pitch,
+          volume: p.volume,
+          pan: p.pan,
+          tone: p.tone,
+          attack: p.attack,
+          release: p.release,
+          reverse: p.reverse,
+          playMode: p.playMode,
+          chokeGroup: p.chokeGroup,
+          bpmSync: p.bpmSync,
+          originalBpm: p.originalBpm,
+        }
+      })
+      saveSessionState({
+        version: 1,
+        savedAt: Date.now(),
+        bpm,
+        swing,
+        activePatternIndex,
+        songModeEnabled,
+        songChain,
+        patterns,
+        synthParams,
+        strudelCode,
+        padOverrides,
+      })
+    }, 800)
+    return () => window.clearTimeout(timer)
+  }, [
+    kitLoaded,
+    bpm,
+    swing,
+    activePatternIndex,
+    songModeEnabled,
+    songChain,
+    patterns,
+    synthParams,
+    strudelCode,
+    pads,
+  ])
 
   // Sync transport parameters whenever bpm/swing/patternLength/metronome changes
   useEffect(() => {
@@ -320,17 +488,19 @@ export function App() {
     }, 130)
   }, [])
 
-  // Assign a new AudioBuffer to a pad cleanly
+  // Assign a new AudioBuffer to a pad cleanly and persist custom audio in IndexedDB
   const assignBufferToPad = useCallback(
     (padId: string, buffer: AudioBuffer, name: string, color?: string) => {
       audioEngine.setPadBuffer(padId, buffer)
       const peaks = extractPeaks(buffer, 96)
+      const upperName = name.toUpperCase().slice(0, 18)
+      const padColor = color ?? '#FFB020'
       setPads((prev) =>
         prev.map((p) =>
           p.id === padId
             ? {
                 ...p,
-                name: name.toUpperCase().slice(0, 18),
+                name: upperName,
                 color: color ?? p.color,
                 hasSample: true,
                 duration: buffer.duration,
@@ -344,6 +514,8 @@ export function App() {
         )
       )
       setSelectedPadId(padId)
+      const wavBlob = audioBufferToWavBlob(buffer)
+      void saveCustomPadAudio({ padId, name: upperName, color: padColor, wavBlob })
     },
     []
   )
@@ -519,6 +691,7 @@ export function App() {
   const handleClearPad = useCallback(
     (padId: string) => {
       audioEngine.setPadBuffer(padId, null)
+      void deleteCustomPadAudio(padId)
       setPads((prev) =>
         prev.map((p) => (p.id === padId ? createEmptyPad(p.bank, p.index) : p))
       )
@@ -829,15 +1002,92 @@ export function App() {
     }, Math.round(barMs + 60))
   }, [bootAudio, captureTargetPadId, isStrudelRunning, bpm, strudelCode, assignBufferToPad, showToast])
 
-  // Transport Play / Stop
+  const handleExportStrudelToSeq = useCallback(() => {
+    const slots = compileStrudelPattern(strudelCode, 0, 16)
+    const events: PatternData['synthNotes'] = []
+    slots.forEach((slot, step) => {
+      slot.notes.forEach((note, idx) => {
+        events.push({
+          id: `strudel-${step}-${idx}-${Date.now()}`,
+          step,
+          note,
+          durationSteps: Math.max(1, slot.durationSteps),
+          velocity: slot.velocity,
+        })
+      })
+    })
+    setPatterns((prev) =>
+      prev.map((pat, i) =>
+        i === activePatternIndex ? { ...pat, synthNotes: events } : pat
+      )
+    )
+    setMode('sequence')
+    showToast(`Exported ${events.length} Strudel note${events.length === 1 ? '' : 's'} into Pattern P${activePatternIndex + 1} Synth Roll!`)
+  }, [strudelCode, activePatternIndex, showToast])
+
+  // 1-Click Bounce 6 Diatonic Chords -> Pads D10..D15 (D11-D16)
+  const handleBounceChordBankToPads = useCallback(async () => {
+    await bootAudio()
+    const p = synthParamsRef.current
+    const rootIdx = NOTES_ORDER.indexOf(p.rootNote)
+    const noteAt = (semi: number) => {
+      const total = rootIdx + semi
+      const n = NOTES_ORDER[((total % 12) + 12) % 12]
+      const o = p.octave + Math.floor(total / 12)
+      return `${n}${o}`
+    }
+    const chordDefs = [
+      { label: `${p.rootNote}m9`, notes: [noteAt(0), noteAt(3), noteAt(7), noteAt(10), noteAt(14)] },
+      { label: 'III maj7', notes: [noteAt(3), noteAt(7), noteAt(10), noteAt(14)] },
+      { label: 'iv min7', notes: [noteAt(5), noteAt(8), noteAt(12), noteAt(15)] },
+      { label: 'v min7', notes: [noteAt(7), noteAt(10), noteAt(14), noteAt(17)] },
+      { label: 'VI maj7', notes: [noteAt(8), noteAt(12), noteAt(15), noteAt(19)] },
+      { label: 'VII 9', notes: [noteAt(10), noteAt(14), noteAt(17), noteAt(20)] },
+    ]
+    const targetIds = ['D10', 'D11', 'D12', 'D13', 'D14', 'D15']
+
+    showToast(`Bouncing 6-chord bank (${p.presetName}) to Bank D...`)
+    for (let i = 0; i < chordDefs.length; i++) {
+      const dest = targetIds[i]
+      const ch = chordDefs[i]
+      setRecordingState({ mode: 'synth', targetPadId: dest })
+      await audioEngine.startResample('synth')
+      const notesToPlay = p.engine === 'mono' ? [ch.notes[0]] : ch.notes
+      notesToPlay.forEach((n) => audioEngine.triggerSynthAttackRelease(n, '4n.', undefined, 0.86))
+      await new Promise((r) => window.setTimeout(r, 950))
+      const buf = await audioEngine.stopResample('synth')
+      if (buf) {
+        const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+        assignBufferToPad(dest, norm, `${p.presetName.slice(0, 6)} ${ch.label}`, PAD_COLORS[(10 + i) % 16])
+        setPads((prev) =>
+          prev.map((pad) => (pad.id === dest ? { ...pad, chokeGroup: 3, playMode: 'oneshot' } : pad))
+        )
+      }
+    }
+    setRecordingState({ mode: 'idle', targetPadId: null })
+    setActiveBank('D')
+    setMode('sample')
+    showToast(`Bounced 6-chord bank into Bank D (D11–D16, Choke 3)!`)
+  }, [bootAudio, assignBufferToPad, showToast])
+
+  // Transport Play / Stop (with Song Chain auto-advance)
   const togglePlay = useCallback(async () => {
     await bootAudio()
     if (isPlayingRef.current) {
       audioEngine.stopSequencer()
       setIsPlaying(false)
       setCurrentStep(0)
+      setSongChainIndex(0)
     } else {
-      const pat = patternsRef.current[activePatternIdxRef.current]
+      let startPatIdx = activePatternIdxRef.current
+      if (songModeRef.current && songChainRef.current.length > 0) {
+        startPatIdx = songChainRef.current[0]
+        setSongChainIndex(0)
+        songChainIdxRef.current = 0
+        setActivePatternIndex(startPatIdx)
+        activePatternIdxRef.current = startPatIdx
+      }
+      const pat = patternsRef.current[startPatIdx]
       audioEngine.setTransportConfig(bpm, swing, pat.length, metronome)
       setIsPlaying(true)
       audioEngine.startSequencer((step, time) => {
@@ -870,9 +1120,69 @@ export function App() {
             audioEngine.triggerSynthAttackRelease(ev.note, dur16 * secPer16 * 0.92, time, ev.velocity)
           }
         })
+
+        // Advance Song Chain at end of pattern
+        if (songModeRef.current && songChainRef.current.length > 0 && step === activePat.length - 1) {
+          const nextChainIdx = (songChainIdxRef.current + 1) % songChainRef.current.length
+          const nextPatIdx = songChainRef.current[nextChainIdx]
+          songChainIdxRef.current = nextChainIdx
+          activePatternIdxRef.current = nextPatIdx
+          setSongChainIndex(nextChainIdx)
+          setActivePatternIndex(nextPatIdx)
+        }
       })
     }
   }, [bootAudio, bpm, swing, metronome, flashPad])
+
+  // 1-Click Master Beat WAV Export (1 / 2 / 4 bars of Sampler + Synth + Perform FX)
+  const handleExportMasterWav = useCallback(
+    async (bars: 1 | 2 | 4) => {
+      if (isExportingWav) return
+      await bootAudio()
+      setIsExportingWav(true)
+      const wasPlaying = isPlayingRef.current
+      const durationMs = Math.round(bars * (60 / Math.max(40, bpm)) * 4 * 1000)
+
+      showToast(`Recording ${bars}-bar master mix (${(durationMs / 1000).toFixed(1)}s)...`)
+      await audioEngine.startResample('master')
+      if (!wasPlaying) {
+        await togglePlay()
+      }
+
+      window.setTimeout(async () => {
+        if (!wasPlaying && isPlayingRef.current) {
+          audioEngine.stopSequencer()
+          setIsPlaying(false)
+          setCurrentStep(0)
+        }
+        const buf = await audioEngine.stopResample('master')
+        setIsExportingWav(false)
+        if (buf) {
+          const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+          const blob = audioBufferToWavBlob(norm)
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `kola-tone-beat-${bpm}bpm-${bars}bars.wav`
+          a.click()
+          URL.revokeObjectURL(url)
+          showToast(`Exported kola-tone-beat-${bpm}bpm-${bars}bars.wav!`)
+        } else {
+          showToast('Export produced empty audio — make sure pattern has active steps.')
+        }
+      }, durationMs + 120)
+    },
+    [isExportingWav, bootAudio, bpm, togglePlay, showToast]
+  )
+
+  const handleResetProject = useCallback(async () => {
+    if (!window.confirm('Reset project session, patterns, and custom recorded pads back to factory defaults?')) {
+      return
+    }
+    clearSessionState()
+    await clearAllCustomPadAudio()
+    window.location.reload()
+  }, [])
 
   // Load Demo Beat (sets BPM, swing, synth preset, pattern, and starts playback!)
   const handleLoadDemoBeat = useCallback(
@@ -1116,10 +1426,15 @@ export function App() {
     }
   }, [mode, activeBank, togglePlay, handlePadDown, handlePadUp, handleSynthNoteOn, handleSynthNoteOff])
 
-  // Optional Web MIDI controller support
+  // Optional Web MIDI controller support (Notes + Hardware MIDI Learn CC)
   useEffect(() => {
     const nav = navigator as Navigator & {
-      requestMIDIAccess?: () => Promise<{ inputs: Map<string, { onmidimessage: ((e: { data: Uint8Array }) => void) | null }> }>
+      requestMIDIAccess?: () => Promise<{
+        inputs: Map<
+          string,
+          { name?: string; onmidimessage: ((e: { data: Uint8Array }) => void) | null }
+        >
+      }>
     }
     if (!nav.requestMIDIAccess) return
     let active = true
@@ -1127,13 +1442,63 @@ export function App() {
       .requestMIDIAccess()
       .then((access) => {
         if (!active) return
+        const names: string[] = []
         access.inputs.forEach((input) => {
+          if (input.name) names.push(input.name)
           input.onmidimessage = (msg) => {
             if (!msg.data || msg.data.length < 3) return
             const status = msg.data[0]
             const data1 = msg.data[1]
             const data2 = msg.data[2]
             const cmd = status & 0xf0
+
+            // Control Change (CC) -> MIDI Learn & Live Parameter Control
+            if (cmd === 0xb0) {
+              const cc = data1
+              const norm = data2 / 127
+              setLastCcEvent({ cc, value: data2 })
+
+              if (learningTargetRef.current) {
+                const target = learningTargetRef.current
+                setMidiMappings((prev) => {
+                  const next = { ...prev, [target]: cc }
+                  try {
+                    localStorage.setItem('kola-tone-midi-cc-v1', JSON.stringify(next))
+                  } catch {
+                    // ignore
+                  }
+                  return next
+                })
+                setLearningTarget(null)
+                showToast(`Bound MIDI CC#${cc} → ${target}`)
+                return
+              }
+
+              const map = midiMappingsRef.current
+              ;(Object.entries(map) as [MidiTargetId, number | undefined][]).forEach(
+                ([target, boundCc]) => {
+                  if (boundCc !== cc) return
+                  if (target === 'cutoff') {
+                    const hz = Math.round(80 * Math.pow(12000 / 80, norm))
+                    setSynthParams((p) => ({ ...p, filterCutoff: hz }))
+                  } else if (target === 'resonance') {
+                    setSynthParams((p) => ({ ...p, filterResonance: Number((0.5 + norm * 17.5).toFixed(1)) }))
+                  } else if (target === 'drive') {
+                    setSynthParams((p) => ({ ...p, drive: Number(norm.toFixed(2)) }))
+                  } else if (target === 'morph') {
+                    setMorphAmount(Number(norm.toFixed(2)))
+                  } else if (target.startsWith('fx_')) {
+                    const fxId = target.replace('fx_', '') as PerformFxId
+                    setFxState((prev) => ({
+                      ...prev,
+                      [fxId]: { ...prev[fxId], amount: norm },
+                    }))
+                  }
+                }
+              )
+              return
+            }
+
             if (cmd === 0x90 && data2 > 0) {
               if (mode === 'synth') {
                 const n = NOTES_ORDER[data1 % 12]
@@ -1155,6 +1520,7 @@ export function App() {
             }
           }
         })
+        setMidiDevices(names)
       })
       .catch(() => {
         // Ignore MIDI permission denial
@@ -1162,7 +1528,7 @@ export function App() {
     return () => {
       active = false
     }
-  }, [mode, activeBank, handlePadDown, handleSynthNoteOn, handleSynthNoteOff])
+  }, [mode, activeBank, handlePadDown, handleSynthNoteOn, handleSynthNoteOff, showToast])
 
   const activeFxCount = Object.values(fxState).filter((f) => f.amount > 0.02).length
 
@@ -1297,6 +1663,29 @@ export function App() {
               <Bell className="h-4 w-4" />
             </button>
 
+            <button
+              type="button"
+              onClick={() => setMidiModalOpen(true)}
+              className={`font-mono-tech flex items-center gap-1 rounded-xl px-2.5 py-2 text-[10px] font-extrabold transition ${
+                midiDevices.length > 0 || Object.keys(midiMappings).length > 0
+                  ? 'bg-[#2CEAA3]/15 text-[#2CEAA3] ring-1 ring-[#2CEAA3]/30'
+                  : 'bg-[#252220] text-[#9C9489] hover:text-white'
+              }`}
+              title="Open Hardware MIDI Learn"
+            >
+              <Usb className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">MIDI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetProject}
+              className="rounded-xl bg-[#252220] p-2 text-[#9C9489] transition hover:bg-red-500/20 hover:text-red-300"
+              title="Reset saved session to factory defaults"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+
             {/* Mini OLED live scope */}
             <div className="hidden w-28 sm:block">
               <OledVisualizer height={36} accent="#2CEAA3" compact />
@@ -1382,12 +1771,16 @@ export function App() {
               isRecordingSynthToPad={recordingState.mode === 'synth'}
               onToggleSynthRecordToPad={handleToggleSynthRecordToPad}
               onQuickBounceChordToPad={handleQuickBounceChordToPad}
+              onBounceChordBankToPads={handleBounceChordBankToPads}
               strudelCode={strudelCode}
               onChangeStrudelCode={handleChangeStrudelCode}
               isStrudelRunning={isStrudelRunning}
               strudelStep={strudelStep}
               onToggleStrudelRun={handleToggleStrudelRun}
               onBounceStrudelToPad={handleBounceStrudelToPad}
+              onExportStrudelToSeq={handleExportStrudelToSeq}
+              morphAmount={morphAmount}
+              onChangeMorphAmount={setMorphAmount}
             />
           )}
 
@@ -1442,6 +1835,17 @@ export function App() {
                 await bootAudio()
                 audioEngine.triggerSynthAttackRelease(note, '8n')
               }}
+              songModeEnabled={songModeEnabled}
+              onToggleSongMode={() => setSongModeEnabled((v) => !v)}
+              songChain={songChain}
+              songChainIndex={songChainIndex}
+              onAddToSongChain={(patIdx) => setSongChain((prev) => [...prev, patIdx].slice(0, 16))}
+              onRemoveFromSongChain={(pos) =>
+                setSongChain((prev) => prev.filter((_, idx) => idx !== pos))
+              }
+              onClearSongChain={() => setSongChain([])}
+              isExportingWav={isExportingWav}
+              onExportMasterWav={handleExportMasterWav}
             />
           )}
 
@@ -1503,6 +1907,37 @@ export function App() {
           </div>
         </footer>
       </div>
+
+      {/* Hardware MIDI Learn Modal */}
+      <MidiLearnModal
+        isOpen={midiModalOpen}
+        onClose={() => setMidiModalOpen(false)}
+        midiDevices={midiDevices}
+        midiMappings={midiMappings}
+        learningTarget={learningTarget}
+        lastCcEvent={lastCcEvent}
+        onStartLearn={setLearningTarget}
+        onClearMapping={(target) => {
+          setMidiMappings((prev) => {
+            const next = { ...prev }
+            delete next[target]
+            try {
+              localStorage.setItem('kola-tone-midi-cc-v1', JSON.stringify(next))
+            } catch {
+              // ignore
+            }
+            return next
+          })
+        }}
+        onClearAllMappings={() => {
+          setMidiMappings({})
+          try {
+            localStorage.removeItem('kola-tone-midi-cc-v1')
+          } catch {
+            // ignore
+          }
+        }}
+      />
 
       {/* Floating Hardware Status Toast */}
       {toast && (

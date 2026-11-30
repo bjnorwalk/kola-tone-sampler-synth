@@ -320,6 +320,24 @@ export const WaveformEditor: React.FC<WaveformEditorProps> = ({
         >
           <RotateCcw className="h-3.5 w-3.5" /> REV
         </button>
+        <button
+          type="button"
+          disabled={!pad.hasSample}
+          onClick={() =>
+            onUpdatePad({
+              bpmSync: !pad.bpmSync,
+              originalBpm: pad.originalBpm ?? 92,
+            })
+          }
+          className={`font-mono-tech flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-extrabold transition disabled:opacity-35 ${
+            pad.bpmSync
+              ? 'bg-[#3B82F6] text-white shadow'
+              : 'bg-[#2B2825] text-[#9C9489] hover:bg-[#37332F] hover:text-white'
+          }`}
+          title="Auto-stretch loop playback speed to lock to master BPM"
+        >
+          BPM SYNC{pad.bpmSync ? ` (${pad.originalBpm ?? 92})` : ''}
+        </button>
       </div>
 
       {/* Play Mode & Choke Group Strip */}

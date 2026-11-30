@@ -23,6 +23,8 @@ export interface PadData {
   reverse: boolean
   playMode: PadPlayMode
   chokeGroup: number
+  bpmSync?: boolean
+  originalBpm?: number
   peaks: number[]
 }
 
@@ -56,6 +58,8 @@ export type LfoTarget = 'filter' | 'pitch' | 'amp'
 
 export type LfoWaveform = 'sine' | 'triangle' | 'square' | 'sawtooth'
 
+export type LfoSyncDivision = '2n' | '4n' | '8n' | '8n.' | '16n'
+
 export type ScaleName = 'chromatic' | 'minor' | 'major' | 'dorian' | 'pentatonic' | 'blues'
 
 export type NoteName = 'C' | 'C#' | 'D' | 'D#' | 'E' | 'F' | 'F#' | 'G' | 'G#' | 'A' | 'A#' | 'B'
@@ -69,6 +73,9 @@ export interface SynthParams {
   engine: SynthEngineType
   oscType: SynthOscType
   detune: number
+  osc2Level?: number // 0..1 independent second oscillator level
+  osc2Semi?: number // -24..+24 semitones interval (e.g. 0, +7 fifth, +12 octave)
+  osc2Type?: SynthOscType
   subLevel: number // 0..1 (-1 octave sub oscillator, Juno-106 / SH-101 style)
   noiseLevel: number // 0..1 (analog noise layer)
   samplePadId?: string // Pad ID used when engine === 'sampler' (e.g. 'B0' Aeoner Lo-Fi Piano)
@@ -93,6 +100,8 @@ export interface SynthParams {
   lfoDepth: number
   lfoTarget: LfoTarget
   lfoWaveform: LfoWaveform
+  lfoSync?: boolean
+  lfoDivision?: LfoSyncDivision
   junoChorus: JunoChorusMode
   chorusMix: number
   delayMix: number

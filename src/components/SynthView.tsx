@@ -15,11 +15,14 @@ import {
   GitCompare,
   Library,
   Share2,
+  ListMusic,
+  Layers,
 } from 'lucide-react'
 import {
   NOTES_ORDER,
   SCALE_INTERVALS,
   type JunoChorusMode,
+  type LfoSyncDivision,
   type LfoTarget,
   type LfoWaveform,
   type NoteName,
@@ -35,6 +38,7 @@ import { morphSynthParams } from '../audio/patchTools'
 import { RotaryKnob } from './RotaryKnob'
 import { VerticalFader } from './VerticalFader'
 import { XYPad } from './XYPad'
+import { FilterCurve } from './FilterCurve'
 import { OledVisualizer } from './OledVisualizer'
 import { PatchVaultModal } from './PatchVaultModal'
 
@@ -65,6 +69,7 @@ interface SynthViewProps {
   isRecordingSynthToPad: boolean
   onToggleSynthRecordToPad: () => void
   onQuickBounceChordToPad: () => void
+  onBounceChordBankToPads: () => void
   // Strudel Live Coding Engine
   strudelCode: string
   onChangeStrudelCode: (code: string) => void
@@ -72,6 +77,10 @@ interface SynthViewProps {
   strudelStep: number
   onToggleStrudelRun: () => void
   onBounceStrudelToPad: () => void
+  onExportStrudelToSeq: () => void
+  // MIDI-controllable morph
+  morphAmount: number
+  onChangeMorphAmount: (val: number) => void
 }
 
 const ENGINES: { id: SynthEngineType; label: string; desc: string }[] = [
@@ -122,12 +131,16 @@ export const SynthView: React.FC<SynthViewProps> = ({
   isRecordingSynthToPad,
   onToggleSynthRecordToPad,
   onQuickBounceChordToPad,
+  onBounceChordBankToPads,
   strudelCode,
   onChangeStrudelCode,
   isStrudelRunning,
   strudelStep,
   onToggleStrudelRun,
   onBounceStrudelToPad,
+  onExportStrudelToSeq,
+  morphAmount,
+  onChangeMorphAmount,
 }) => {
   const [pointerDown, setPointerDown] = useState(false)
   const [vaultOpen, setVaultOpen] = useState(false)
@@ -151,7 +164,6 @@ export const SynthView: React.FC<SynthViewProps> = ({
 
   const [morphPatchA, setMorphPatchA] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[6] })) // Juno-106 Brass Pad
   const [morphPatchB, setMorphPatchB] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] })) // OP-1 Lo-Fi Piano
-  const [morphAmount, setMorphAmount] = useState<number>(0)
 
   const pitchRef = useRef<HTMLDivElement | null>(null)
   const modRef = useRef<HTMLDivElement | null>(null)
@@ -166,18 +178,18 @@ export const SynthView: React.FC<SynthViewProps> = ({
     const nextIdx = idx === -1 ? 0 : (idx + dir + allPresets.length) % allPresets.length
     const next = allPresets[nextIdx]
     setMorphPatchA({ ...next })
-    setMorphAmount(0)
+    onChangeMorphAmount(0)
     onSelectPreset(next)
   }
 
   const handleSelectBasePatch = (patch: SynthParams) => {
     setMorphPatchA({ ...patch })
-    setMorphAmount(0)
+    onChangeMorphAmount(0)
     onSelectPreset(patch)
   }
 
   const handleMorphChange = (val: number) => {
-    setMorphAmount(val)
+    onChangeMorphAmount(val)
     onSelectPreset(morphSynthParams(morphPatchA, morphPatchB, val))
   }
 
@@ -442,6 +454,15 @@ export const SynthView: React.FC<SynthViewProps> = ({
             >
               <Sparkles className="h-3 w-3" /> BOUNCE
             </button>
+            <button
+              type="button"
+              disabled={isRecordingSynthToPad}
+              onClick={onBounceChordBankToPads}
+              className="flex items-center gap-1 rounded-lg bg-[#2B2825] px-2 py-1 text-[11px] font-bold text-[#2CEAA3] transition hover:bg-[#3A3531] disabled:opacity-40"
+              title="Auto-render all 6 diatonic chords (i, III, iv, v, VI, VII) into Bank D pads (D11-D16)"
+            >
+              <Layers className="h-3 w-3" /> 6 CHORDS
+            </button>
           </div>
         </div>
 
@@ -459,7 +480,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
               type="button"
               onClick={() => {
                 setMorphPatchA({ ...params })
-                setMorphAmount(0)
+                onChangeMorphAmount(0)
               }}
               className="font-mono-tech max-w-[130px] truncate rounded bg-[#FFB020]/15 px-2 py-0.5 text-[10px] font-bold text-[#FFB020] hover:bg-[#FFB020]/25"
               title="Snapshot current sound as Patch A"
@@ -683,7 +704,45 @@ export const SynthView: React.FC<SynthViewProps> = ({
                   ))}
                 </div>
 
-                <div className="mt-auto flex items-end justify-around pt-1">
+                {/* OSC 2 Interval Selector (-12, 0, +7 fifth, +12 octave) */}
+                <div className="flex items-center justify-between rounded-lg bg-[#1C1A19] px-1.5 py-1">
+                  <span className="font-mono-tech text-[8px] font-bold text-[#9C9489]">OSC2 INT</span>
+                  <div className="flex gap-0.5">
+                    {([-12, 0, 7, 12] as const).map((semi) => (
+                      <button
+                        key={semi}
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            osc2Semi: semi,
+                            osc2Level: (params.osc2Level ?? 0) < 0.05 ? 0.45 : params.osc2Level,
+                          })
+                        }
+                        className={`font-mono-tech rounded px-1.5 py-0.5 text-[8px] font-bold transition ${
+                          (params.osc2Semi ?? 7) === semi && (params.osc2Level ?? 0) > 0.02
+                            ? 'bg-[#20C4CB] text-[#11100F]'
+                            : 'bg-[#121110] text-[#9C9489] hover:text-white'
+                        }`}
+                      >
+                        {semi > 0 ? `+${semi}` : semi}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-auto flex items-end justify-around pt-0.5">
+                  <VerticalFader
+                    label="OSC2"
+                    value={params.osc2Level ?? 0}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0}
+                    height={86}
+                    accent="#20C4CB"
+                    formatValue={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(osc2Level) => onChangeParams({ osc2Level })}
+                  />
                   <VerticalFader
                     label="SUB"
                     value={params.subLevel}
@@ -691,6 +750,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
                     max={1}
                     step={0.02}
                     defaultValue={0.3}
+                    height={86}
                     accent="#FF4D2E"
                     formatValue={(v) => `${Math.round(v * 100)}%`}
                     onChange={(subLevel) => onChangeParams({ subLevel })}
@@ -702,36 +762,27 @@ export const SynthView: React.FC<SynthViewProps> = ({
                     max={0.5}
                     step={0.01}
                     defaultValue={0}
+                    height={86}
                     accent="#F5F0E8"
                     formatValue={(v) => `${Math.round(v * 200)}%`}
                     onChange={(noiseLevel) => onChangeParams({ noiseLevel })}
                   />
                   <VerticalFader
-                    label="DETUNE"
-                    value={params.detune}
-                    min={-50}
-                    max={50}
-                    step={1}
-                    defaultValue={10}
+                    label={params.engine === 'mono' ? 'GLIDE' : 'DETUNE'}
+                    value={params.engine === 'mono' ? params.glide : params.detune}
+                    min={params.engine === 'mono' ? 0 : -50}
+                    max={params.engine === 'mono' ? 0.25 : 50}
+                    step={params.engine === 'mono' ? 0.005 : 1}
+                    defaultValue={params.engine === 'mono' ? 0.05 : 10}
+                    height={86}
                     accent="#FFB020"
-                    formatValue={(v) => `${Math.round(v)}c`}
-                    onChange={(detune) => onChangeParams({ detune })}
-                  />
-                  <VerticalFader
-                    label={params.engine === 'mono' ? 'GLIDE' : 'FM IDX'}
-                    value={params.engine === 'mono' ? params.glide : params.fmModIndex}
-                    min={0}
-                    max={params.engine === 'mono' ? 0.25 : 22}
-                    step={params.engine === 'mono' ? 0.005 : 0.5}
-                    defaultValue={params.engine === 'mono' ? 0.05 : 4}
-                    accent="#20C4CB"
                     formatValue={(v) =>
-                      params.engine === 'mono' ? `${Math.round(v * 1000)}m` : v.toFixed(1)
+                      params.engine === 'mono' ? `${Math.round(v * 1000)}m` : `${Math.round(v)}c`
                     }
                     onChange={(val) =>
                       params.engine === 'mono'
                         ? onChangeParams({ glide: val })
-                        : onChangeParams({ fmModIndex: val })
+                        : onChangeParams({ detune: val })
                     }
                   />
                 </div>
@@ -763,6 +814,14 @@ export const SynthView: React.FC<SynthViewProps> = ({
               </div>
             </div>
 
+            {/* Live 24dB Filter Frequency Response Curve */}
+            <FilterCurve
+              filterType={params.filterType}
+              cutoff={params.filterCutoff}
+              resonance={params.filterResonance}
+              hpfLevel={params.hpfLevel}
+            />
+
             {/* Juno-106 4-Step HPF Switch */}
             <div className="flex items-center justify-between rounded-lg bg-[#1C1A19] px-2 py-1">
               <span className="font-mono-tech text-[9px] font-bold text-[#9C9489]">HPF</span>
@@ -784,7 +843,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
               </div>
             </div>
 
-            <div className="mt-auto flex items-end justify-around pt-1">
+            <div className="mt-auto flex items-end justify-around pt-0.5">
               <VerticalFader
                 label="FREQ"
                 value={params.filterCutoff}
@@ -792,6 +851,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
                 max={12000}
                 step={10}
                 defaultValue={1800}
+                height={86}
                 logarithmic
                 accent="#2CEAA3"
                 formatValue={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`)}
@@ -804,6 +864,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
                 max={18}
                 step={0.2}
                 defaultValue={2.5}
+                height={86}
                 accent="#2CEAA3"
                 formatValue={(v) => v.toFixed(1)}
                 onChange={(filterResonance) => onChangeParams({ filterResonance })}
@@ -815,6 +876,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
                 max={4}
                 step={0.1}
                 defaultValue={1.8}
+                height={86}
                 accent="#FFB020"
                 formatValue={(v) => `+${v.toFixed(1)}o`}
                 onChange={(filterEnvAmount) => onChangeParams({ filterEnvAmount })}
@@ -826,6 +888,7 @@ export const SynthView: React.FC<SynthViewProps> = ({
                 max={1.8}
                 step={0.02}
                 defaultValue={0.35}
+                height={86}
                 accent="#FFB020"
                 formatValue={(v) => `${v.toFixed(2)}s`}
                 onChange={(filterDecay) => onChangeParams({ filterDecay })}
@@ -975,7 +1038,39 @@ export const SynthView: React.FC<SynthViewProps> = ({
               </div>
             </div>
 
-            <div className="mt-auto grid grid-cols-4 gap-1 pt-1">
+            {/* LFO BPM Sync Row */}
+            <div className="flex items-center justify-between gap-1 rounded-lg bg-[#1C1A19] px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() => onChangeParams({ lfoSync: !params.lfoSync })}
+                className={`font-mono-tech rounded px-1.5 py-0.5 text-[8px] font-extrabold transition ${
+                  params.lfoSync
+                    ? 'bg-[#2CEAA3] text-[#11100F]'
+                    : 'bg-[#121110] text-[#9C9489] hover:text-white'
+                }`}
+                title="Sync LFO rate to master BPM"
+              >
+                {params.lfoSync ? 'BPM SYNC' : 'FREE HZ'}
+              </button>
+              <div className="flex gap-0.5">
+                {(['2n', '4n', '8n', '8n.', '16n'] as LfoSyncDivision[]).map((div) => (
+                  <button
+                    key={div}
+                    type="button"
+                    onClick={() => onChangeParams({ lfoSync: true, lfoDivision: div })}
+                    className={`font-mono-tech rounded px-1 py-0.5 text-[8px] font-bold transition ${
+                      params.lfoSync && (params.lfoDivision ?? '8n') === div
+                        ? 'bg-[#2CEAA3] text-[#11100F]'
+                        : 'bg-[#121110] text-[#69625A] hover:text-white'
+                    }`}
+                  >
+                    {div}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-auto grid grid-cols-4 gap-1 pt-0.5">
               <RotaryKnob
                 label="LFO HZ"
                 value={params.lfoRate}
@@ -1124,6 +1219,15 @@ export const SynthView: React.FC<SynthViewProps> = ({
             />
             <span className="font-mono-tech text-xs font-bold text-[#2CEAA3]">)</span>
           </div>
+
+          <button
+            type="button"
+            onClick={onExportStrudelToSeq}
+            className="flex items-center gap-1 rounded-xl bg-[#2B2825] px-3 py-2 text-xs font-bold text-[#2CEAA3] transition hover:bg-[#3A3531]"
+            title="Send this Strudel pattern directly into the SEQUENCE tab Synth Piano Roll"
+          >
+            <ListMusic className="h-3.5 w-3.5" /> → SEQ
+          </button>
 
           <button
             type="button"

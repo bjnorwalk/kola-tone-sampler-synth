@@ -7,6 +7,9 @@ import {
   ChevronUp,
   ChevronDown,
   CircleDot,
+  Link2,
+  Plus,
+  Download,
 } from 'lucide-react'
 import {
   BANKS,
@@ -39,6 +42,17 @@ interface SequencerViewProps {
   onLoadDemoBeat: (demoIndex: number) => void
   onAuditionPad: (pad: PadData) => void
   onAuditionSynthNote: (note: string) => void
+  // Song Chain Mode
+  songModeEnabled: boolean
+  onToggleSongMode: () => void
+  songChain: number[]
+  songChainIndex: number
+  onAddToSongChain: (patternIdx: number) => void
+  onRemoveFromSongChain: (chainPos: number) => void
+  onClearSongChain: () => void
+  // Master Beat WAV Export
+  isExportingWav: boolean
+  onExportMasterWav: (bars: 1 | 2 | 4) => void
 }
 
 const MINOR_SCALE_NOTES = ['C', 'D', 'Eb', 'F', 'G', 'Ab', 'Bb']
@@ -66,9 +80,19 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
   onLoadDemoBeat,
   onAuditionPad,
   onAuditionSynthNote,
+  songModeEnabled,
+  onToggleSongMode,
+  songChain,
+  songChainIndex,
+  onAddToSongChain,
+  onRemoveFromSongChain,
+  onClearSongChain,
+  isExportingWav,
+  onExportMasterWav,
 }) => {
   const [synthRollOctave, setSynthRollOctave] = useState(2)
   const [showAllPads, setShowAllPads] = useState(false)
+  const [exportBars, setExportBars] = useState<1 | 2 | 4>(2)
 
   const pattern = patterns[activePatternIndex]
   const bankPads = pads.filter((p) => p.bank === activeBank)
@@ -211,6 +235,98 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+        </div>
+
+        {/* SONG CHAIN & MASTER BEAT WAV EXPORT ROW */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-2.5">
+          {/* Pattern Song Chain Arranger */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleSongMode}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                songModeEnabled
+                  ? 'bg-[#3B82F6] text-white shadow-[0_0_12px_rgba(59,130,246,0.5)]'
+                  : 'bg-[#23201E] text-[#9C9489] hover:text-white'
+              }`}
+              title="Automatically cycle through the queued pattern chain bar-by-bar"
+            >
+              <Link2 className="h-3.5 w-3.5" /> SONG CHAIN {songModeEnabled ? 'ON' : 'OFF'}
+            </button>
+
+            <div className="oled-screen flex flex-wrap items-center gap-1 rounded-lg px-2 py-1">
+              {songChain.length === 0 ? (
+                <span className="font-mono-tech text-[10px] text-[#69625A]">
+                  Empty chain — add patterns →
+                </span>
+              ) : (
+                songChain.map((patIdx, pos) => {
+                  const isCurrentChain = songModeEnabled && isPlaying && songChainIndex === pos
+                  return (
+                    <button
+                      key={`${pos}-${patIdx}`}
+                      type="button"
+                      onClick={() => onRemoveFromSongChain(pos)}
+                      title="Click to remove from Song Chain"
+                      className={`font-mono-tech rounded px-2 py-0.5 text-[10px] font-bold transition ${
+                        isCurrentChain
+                          ? 'bg-[#2CEAA3] text-[#11100F] shadow'
+                          : 'bg-[#2B2825] text-[#F5F0E8] hover:bg-red-500/30'
+                      }`}
+                    >
+                      P{patIdx + 1}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onAddToSongChain(activePatternIndex)}
+              className="flex items-center gap-0.5 rounded-lg bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#2CEAA3] hover:bg-[#3A3531]"
+              title={`Append Pattern P${activePatternIndex + 1} to Song Chain`}
+            >
+              <Plus className="h-3 w-3" /> P{activePatternIndex + 1}
+            </button>
+
+            {songChain.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearSongChain}
+                className="font-mono-tech rounded-lg bg-[#23201E] px-2 py-1 text-[10px] font-bold text-[#9C9489] hover:text-red-400"
+              >
+                CLEAR
+              </button>
+            )}
+          </div>
+
+          {/* 1-Click Master Beat WAV Export */}
+          <div className="flex items-center gap-1.5 rounded-xl border border-[#2CEAA3]/25 bg-[#2CEAA3]/10 px-2.5 py-1">
+            <select
+              value={exportBars}
+              onChange={(e) => setExportBars(Number(e.target.value) as 1 | 2 | 4)}
+              className="font-mono-tech rounded bg-[#141312] px-1.5 py-0.5 text-[10px] font-bold text-[#F5F0E8] outline-none"
+            >
+              <option value={1}>1 BAR</option>
+              <option value={2}>2 BARS</option>
+              <option value={4}>4 BARS</option>
+            </select>
+            <button
+              type="button"
+              disabled={isExportingWav}
+              onClick={() => onExportMasterWav(exportBars)}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                isExportingWav
+                  ? 'rec-pulse bg-[#FF4D2E] text-white'
+                  : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
+              }`}
+              title="Record and download full beat mix (Sampler + Synth + Perform FX) as .WAV"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {isExportingWav ? 'RENDERING WAV...' : 'EXPORT BEAT .WAV'}
+            </button>
+          </div>
         </div>
       </div>
 

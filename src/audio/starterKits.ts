@@ -7,6 +7,8 @@ export interface GeneratedSample {
   color: string
   chokeGroup?: number
   playMode?: 'oneshot' | 'gate' | 'loop'
+  bpmSync?: boolean
+  originalBpm?: number
   buffer: AudioBuffer
 }
 
@@ -650,6 +652,8 @@ export function hydratePadWithSample(pad: PadData, sample: GeneratedSample): Pad
     reverse: false,
     playMode: sample.playMode ?? 'oneshot',
     chokeGroup: sample.chokeGroup ?? 0,
+    bpmSync: sample.bpmSync ?? false,
+    originalBpm: sample.originalBpm ?? 92,
     peaks: extractPeaks(sample.buffer, 96),
   }
 }

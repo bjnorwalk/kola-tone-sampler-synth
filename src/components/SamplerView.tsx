@@ -67,6 +67,24 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [dragOverPadId, setDragOverPadId] = useState<string | null>(null)
+  const touchStartXRef = useRef<number | null>(null)
+
+  const handleTouchStartGrid = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 1) {
+      touchStartXRef.current = e.touches[0].clientX
+    }
+  }
+
+  const handleTouchEndGrid = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchStartXRef.current === null || e.changedTouches.length === 0) return
+    const dx = e.changedTouches[0].clientX - touchStartXRef.current
+    touchStartXRef.current = null
+    if (Math.abs(dx) > 65) {
+      const idx = BANKS.indexOf(activeBank)
+      const nextIdx = dx < 0 ? (idx + 1) % BANKS.length : (idx - 1 + BANKS.length) % BANKS.length
+      onChangeBank(BANKS[nextIdx])
+    }
+  }
 
   const bankPads = pads.filter((p) => p.bank === activeBank)
   const selectedPad = pads.find((p) => p.id === selectedPadId) ?? bankPads[0]
@@ -173,8 +191,12 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
           </div>
         </div>
 
-        {/* 4x4 Koala Pad Grid */}
-        <div className="grid grid-cols-4 gap-2.5">
+        {/* 4x4 Koala Pad Grid (swipe left/right on touchscreens to switch Banks A-D) */}
+        <div
+          className="grid grid-cols-4 gap-2.5"
+          onTouchStart={handleTouchStartGrid}
+          onTouchEnd={handleTouchEndGrid}
+        >
           {bankPads.map((pad) => {
             const isSelected = pad.id === selectedPad?.id
             const isTriggered = !!triggeredPadIds[pad.id]
@@ -264,7 +286,7 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
                     )}
                     {pad.playMode === 'loop' && (
                       <span className="font-mono-tech rounded bg-[#FFB020]/20 px-1 text-[8px] font-bold text-[#FFB020]">
-                        LOOP
+                        {pad.bpmSync ? 'SYNC' : 'LOOP'}
                       </span>
                     )}
                     {pad.chokeGroup > 0 && (

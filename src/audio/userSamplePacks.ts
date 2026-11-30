@@ -10,6 +10,8 @@ export interface SamplePackItem {
   color: string
   chokeGroup?: number
   playMode?: PadPlayMode
+  bpmSync?: boolean
+  originalBpm?: number
 }
 
 export const PACK_LABELS: Record<PackId, string> = {
@@ -42,6 +44,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/ep40/mpc_break_82.wav',
       color: PAD_COLORS[15],
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 82,
     },
   ],
 
@@ -89,6 +93,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/snapspack/typisk_midsommar.wav',
       color: '#EC4899',
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 92,
     },
     // Row 4: Acoustic Loops & Field Foley
     {
@@ -97,6 +103,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/snapspack/skogsfiol_1.wav',
       color: '#2CEAA3',
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 92,
     },
     {
       padIndex: 13,
@@ -104,6 +112,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/snapspack/dragspelsvals.wav',
       color: '#20C4CB',
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 92,
     },
     {
       padIndex: 14,
@@ -111,6 +121,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/snapspack/sommarnatt.wav',
       color: '#3B82F6',
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 92,
     },
     { padIndex: 15, name: 'BUZZ BI', url: '/samples/snapspack/bi.wav', color: '#FFB020' },
   ],
@@ -136,6 +148,8 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       url: '/samples/dub/rigo_break_94.wav',
       color: '#FF4D2E',
       playMode: 'loop',
+      bpmSync: true,
+      originalBpm: 94,
     },
   ],
 }
@@ -167,6 +181,8 @@ export async function loadSamplePack(packId: PackId): Promise<GeneratedSample[]>
         color: item.color,
         chokeGroup: item.chokeGroup,
         playMode: item.playMode,
+        bpmSync: item.bpmSync,
+        originalBpm: item.originalBpm,
         buffer: audioBuffer,
       }
     })
