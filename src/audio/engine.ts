@@ -437,8 +437,7 @@ class KolaAudioEngine {
     source.connect(filter)
     filter.connect(panner)
     panner.connect(gainNode)
-    const samplerInput = (this.samplerBus.input as unknown as AudioNode)
-    gainNode.connect(samplerInput)
+    Tone.connect(gainNode, this.samplerBus)
 
     let stopped = false
     const stopVoice = (fadeSec = 0.03) => {
@@ -816,8 +815,7 @@ class KolaAudioEngine {
     gainNode.gain.exponentialRampToValueAtTime(sustainGain, now + attack + decay)
 
     source.connect(gainNode)
-    const synthHpfInput = this.synthHpf.input as unknown as AudioNode
-    gainNode.connect(synthHpfInput)
+    Tone.connect(gainNode, this.synthHpf)
 
     let released = false
     const releaseVoice = (when?: number) => {
