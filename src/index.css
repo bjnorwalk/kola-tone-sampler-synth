@@ -1,0 +1,143 @@
+@import "tailwindcss";
+
+:root {
+  --chassis: #121110;
+  --faceplate: #1b1918;
+  --module: #23201e;
+  --module-elevated: #2b2825;
+  --oled: #0c0d0c;
+  --ink: #f5f0e8;
+  --ink-dim: #9c9489;
+  --ink-muted: #69625a;
+  --accent-koala: #ff4d2e;
+  --accent-amber: #ffb020;
+  --accent-mint: #2ceaa3;
+  --accent-cobalt: #3b82f6;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--chassis);
+  color: var(--ink);
+  font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle matte anodized hardware chassis grain */
+.hardware-chassis {
+  background-color: var(--chassis);
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(255, 77, 46, 0.06) 0%, transparent 55%),
+    radial-gradient(ellipse at 85% 100%, rgba(44, 234, 163, 0.04) 0%, transparent 45%);
+}
+
+.hardware-panel {
+  background: linear-gradient(180deg, #211f1d 0%, #191716 100%);
+  border: 1px solid rgba(255, 245, 235, 0.075);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.oled-screen {
+  background: linear-gradient(180deg, #090b0a 0%, #101311 100%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Tactile rubberized Koala pad */
+.sampler-pad {
+  position: relative;
+  user-select: none;
+  touch-action: none;
+  transition:
+    transform 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow 90ms ease,
+    border-color 120ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+    0 4px 10px rgba(0, 0, 0, 0.38);
+}
+
+.sampler-pad:active,
+.sampler-pad.pad-triggered {
+  transform: translateY(1.5px) scale(0.985);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.5),
+    0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #141312;
+}
+::-webkit-scrollbar-thumb {
+  background: #332f2c;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4b4540;
+}
+
+/* Custom range slider for tactile faders */
+input[type='range'].tactile-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].tactile-range::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: #0d0c0b;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+input[type='range'].tactile-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 3px;
+  background: #f5f0e8;
+  border: 1px solid #141312;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6);
+}
+
+@keyframes recPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 12px rgba(255, 77, 46, 0.75);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 4px rgba(255, 77, 46, 0.3);
+  }
+}
+
+.rec-pulse {
+  animation: recPulse 1s ease-in-out infinite;
+}

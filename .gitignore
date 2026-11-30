@@ -1,0 +1,11 @@
+# Dependencies
+node_modules
+dist
+.vercel
+.env
+.env.*
+# Local binary archives
+*.zip
+*.pak
+*.local
+.DS_Store

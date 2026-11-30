@@ -1,0 +1,1217 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Play,
+  Square,
+  Grid2x2,
+  AudioWaveform,
+  ListMusic,
+  SlidersHorizontal,
+  Volume2,
+  Bell,
+  Hand,
+  Sparkles,
+} from 'lucide-react'
+import {
+  BANKS,
+  NOTES_ORDER,
+  PAD_COLORS,
+  PAD_KEYS,
+  type AppMode,
+  type BankId,
+  type PadData,
+  type PatternData,
+  type PerformFxId,
+  type PerformFxState,
+  type SynthParams,
+} from './types/audio'
+import { audioEngine } from './audio/engine'
+import {
+  audioBufferToWavBlob,
+  detectTransients,
+  extractPeaks,
+  normalizeAudioBuffer,
+  sliceAudioBuffer,
+} from './audio/sampleUtils'
+import {
+  createEmptyPad,
+  generateStarterKitA,
+  generateStarterKitB,
+  hydratePadWithSample,
+} from './audio/starterKits'
+import { SYNTH_PRESETS } from './audio/synthPresets'
+import { DEMO_BEATS, createEmptyPattern } from './audio/demoBeats'
+import { SamplerView } from './components/SamplerView'
+import { SynthView } from './components/SynthView'
+import { SequencerView } from './components/SequencerView'
+import { PerformView } from './components/PerformView'
+import { OledVisualizer } from './components/OledVisualizer'
+
+const INITIAL_FX: PerformFxState = {
+  stutter: { amount: 0, hold: false },
+  crush: { amount: 0, hold: false },
+  lpf: { amount: 0, hold: false },
+  hpf: { amount: 0, hold: false },
+  delay: { amount: 0, hold: false },
+  reverb: { amount: 0, hold: false },
+  vibrato: { amount: 0, hold: false },
+  drive: { amount: 0, hold: false },
+}
+
+const SYNTH_KEY_MAP = ['a', 'w', 's', 'e', 'd', 'f', 't', 'g', 'y', 'h', 'u', 'j', 'k']
+
+function buildInitialPads(): PadData[] {
+  const all: PadData[] = []
+  BANKS.forEach((bank) => {
+    for (let i = 0; i < 16; i++) {
+      all.push(createEmptyPad(bank, i))
+    }
+  })
+  return all
+}
+
+function buildInitialPatterns(): PatternData[] {
+  const pats: PatternData[] = []
+  for (let i = 0; i < 8; i++) {
+    if (i < DEMO_BEATS.length) {
+      pats.push(structuredClone(DEMO_BEATS[i].pattern))
+    } else {
+      pats.push(createEmptyPattern(i))
+    }
+  }
+  return pats
+}
+
+export function App() {
+  const [mode, setMode] = useState<AppMode>('sample')
+  const [audioStarted, setAudioStarted] = useState(false)
+  const [kitLoaded, setKitLoaded] = useState(false)
+
+  // Sampler State
+  const [activeBank, setActiveBank] = useState<BankId>('A')
+  const [pads, setPads] = useState<PadData[]>(() => buildInitialPads())
+  const [selectedPadId, setSelectedPadId] = useState<string>('A0')
+  const [playheads, setPlayheads] = useState<Record<string, number>>({})
+  const [triggeredPadIds, setTriggeredPadIds] = useState<Record<string, boolean>>({})
+
+  // Synth State
+  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[3] }))
+  const [activeNotes, setActiveNotes] = useState<Set<string>>(() => new Set())
+  const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('B8')
+
+  // Sequencer & Transport State
+  const [patterns, setPatterns] = useState<PatternData[]>(() => buildInitialPatterns())
+  const [activePatternIndex, setActivePatternIndex] = useState<number>(0)
+  const [isPlaying, setIsPlaying] = useState<boolean>(false)
+  const [currentStep, setCurrentStep] = useState<number>(0)
+  const [bpm, setBpm] = useState<number>(92)
+  const [swing, setSwing] = useState<number>(0.28)
+  const [metronome, setMetronome] = useState<boolean>(false)
+  const [isOverdubRec, setIsOverdubRec] = useState<boolean>(false)
+  const [masterVol, setMasterVol] = useState<number>(0)
+
+  // Perform FX State
+  const [fxState, setFxState] = useState<PerformFxState>(INITIAL_FX)
+  const [resampleTargetPadId, setResampleTargetPadId] = useState<string>('B9')
+
+  // Recording state (mic / resample / synth-to-pad)
+  const [recordingState, setRecordingState] = useState<{
+    mode: 'idle' | 'mic' | 'resample' | 'synth'
+    targetPadId: string | null
+  }>({ mode: 'idle', targetPadId: null })
+
+  // Toast feedback
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimer = useRef<number | null>(null)
+  const tapTimesRef = useRef<number[]>([])
+
+  // Latest refs for Transport callbacks (avoid stale closures)
+  const padsRef = useRef(pads)
+  padsRef.current = pads
+  const patternsRef = useRef(patterns)
+  patternsRef.current = patterns
+  const activePatternIdxRef = useRef(activePatternIndex)
+  activePatternIdxRef.current = activePatternIndex
+  const currentStepRef = useRef(currentStep)
+  currentStepRef.current = currentStep
+  const isPlayingRef = useRef(isPlaying)
+  isPlayingRef.current = isPlaying
+  const isOverdubRef = useRef(isOverdubRec)
+  isOverdubRef.current = isOverdubRec
+  const synthParamsRef = useRef(synthParams)
+  synthParamsRef.current = synthParams
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200)
+  }, [])
+
+  const bootAudio = useCallback(async () => {
+    if (!audioEngine.isReady()) {
+      await audioEngine.ensureStarted(synthParamsRef.current)
+      audioEngine.applyPerformFx(fxState)
+      audioEngine.setMasterVolume(masterVol)
+      setAudioStarted(true)
+    }
+  }, [fxState, masterVol])
+
+  // Generate built-in studio starter kits on mount (offline Web Audio, zero network dependency)
+  useEffect(() => {
+    let cancelled = false
+    async function loadInitialKits() {
+      const [kitA, kitB] = await Promise.all([generateStarterKitA(), generateStarterKitB()])
+      if (cancelled) return
+
+      kitA.forEach((s) => audioEngine.setPadBuffer(`A${s.padIndex}`, s.buffer))
+      kitB.forEach((s) => audioEngine.setPadBuffer(`B${s.padIndex}`, s.buffer))
+
+      setPads((prev) =>
+        prev.map((pad) => {
+          if (pad.bank === 'A') {
+            const match = kitA.find((s) => s.padIndex === pad.index)
+            if (match) return hydratePadWithSample(pad, match)
+          }
+          if (pad.bank === 'B') {
+            const match = kitB.find((s) => s.padIndex === pad.index)
+            if (match) return hydratePadWithSample(pad, match)
+          }
+          return pad
+        })
+      )
+      setKitLoaded(true)
+    }
+    loadInitialKits()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Sync transport parameters whenever bpm/swing/patternLength/metronome changes
+  useEffect(() => {
+    const len = patterns[activePatternIndex]?.length ?? 16
+    audioEngine.setTransportConfig(bpm, swing, len, metronome)
+  }, [bpm, swing, patterns, activePatternIndex, metronome])
+
+  // Sync synth parameters
+  useEffect(() => {
+    if (audioEngine.isReady()) {
+      audioEngine.applySynthParams(synthParams)
+    }
+  }, [synthParams])
+
+  // Sync Perform FX
+  useEffect(() => {
+    if (audioEngine.isReady()) {
+      audioEngine.applyPerformFx(fxState)
+    }
+  }, [fxState])
+
+  // Sync master volume
+  useEffect(() => {
+    if (audioEngine.isReady()) {
+      audioEngine.setMasterVolume(masterVol)
+    }
+  }, [masterVol])
+
+  // 60fps Playhead animation polling
+  useEffect(() => {
+    let rafId = 0
+    const loop = () => {
+      const heads = audioEngine.getActivePlayheads()
+      if (heads.length > 0) {
+        const map: Record<string, number> = {}
+        heads.forEach((h) => {
+          map[h.padId] = h.progress
+        })
+        setPlayheads(map)
+      } else {
+        setPlayheads((prev) => (Object.keys(prev).length > 0 ? {} : prev))
+      }
+      rafId = requestAnimationFrame(loop)
+    }
+    rafId = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(rafId)
+  }, [])
+
+  const flashPad = useCallback((padId: string) => {
+    setTriggeredPadIds((prev) => ({ ...prev, [padId]: true }))
+    window.setTimeout(() => {
+      setTriggeredPadIds((prev) => {
+        if (!prev[padId]) return prev
+        const next = { ...prev }
+        delete next[padId]
+        return next
+      })
+    }, 130)
+  }, [])
+
+  // Assign a new AudioBuffer to a pad cleanly
+  const assignBufferToPad = useCallback(
+    (padId: string, buffer: AudioBuffer, name: string, color?: string) => {
+      audioEngine.setPadBuffer(padId, buffer)
+      const peaks = extractPeaks(buffer, 96)
+      setPads((prev) =>
+        prev.map((p) =>
+          p.id === padId
+            ? {
+                ...p,
+                name: name.toUpperCase().slice(0, 18),
+                color: color ?? p.color,
+                hasSample: true,
+                duration: buffer.duration,
+                trimStart: 0,
+                trimEnd: 1,
+                pitch: 0,
+                reverse: false,
+                peaks,
+              }
+            : p
+        )
+      )
+      setSelectedPadId(padId)
+    },
+    []
+  )
+
+  // Trigger pad (with optional live overdub into sequencer!)
+  const handlePadDown = useCallback(
+    async (pad: PadData, pitchOffset = 0) => {
+      await bootAudio()
+      if (!pad.hasSample) return
+      audioEngine.triggerPad(pad, { velocity: 1, pitchOffset })
+      flashPad(pad.id)
+
+      if (isPlayingRef.current && isOverdubRef.current) {
+        const step = currentStepRef.current
+        const patIdx = activePatternIdxRef.current
+        setPatterns((prev) =>
+          prev.map((pat, i) => {
+            if (i !== patIdx) return pat
+            const existing = pat.padSteps[pad.id]
+              ? [...pat.padSteps[pad.id]]
+              : Array.from({ length: pat.length }, () => ({
+                  active: false,
+                  velocity: 0.88,
+                  pitchOffset: 0,
+                }))
+            if (step < existing.length) {
+              existing[step] = { active: true, velocity: 0.95, pitchOffset }
+            }
+            return {
+              ...pat,
+              padSteps: { ...pat.padSteps, [pad.id]: existing },
+            }
+          })
+        )
+      }
+    },
+    [bootAudio, flashPad]
+  )
+
+  const handlePadUp = useCallback((pad: PadData) => {
+    audioEngine.releasePad(pad)
+  }, [])
+
+  const handleUpdatePad = useCallback((padId: string, patch: Partial<PadData>) => {
+    setPads((prev) => prev.map((p) => (p.id === padId ? { ...p, ...patch } : p)))
+  }, [])
+
+  // Auto-Chop sample across consecutive pads (Koala Samurai style!)
+  const handleAutoChop = useCallback(
+    async (padId: string, slices: number) => {
+      await bootAudio()
+      const buf = audioEngine.getPadBuffer(padId)
+      const sourcePad = padsRef.current.find((p) => p.id === padId)
+      if (!buf || !sourcePad) return
+
+      const ctx = audioEngine.getRawContext()
+      const cropped = sliceAudioBuffer(ctx, buf, sourcePad.trimStart, sourcePad.trimEnd)
+      const boundaries = detectTransients(cropped, slices)
+      const count = boundaries.length
+
+      // Find empty slots in Bank C or current bank, or place sequentially starting at C0
+      const targetBank: BankId =
+        sourcePad.bank === 'A' ? 'C' : sourcePad.bank === 'B' ? 'D' : sourcePad.bank
+
+      const updatedPads: { id: string; buf: AudioBuffer; name: string; color: string }[] = []
+      for (let i = 0; i < count; i++) {
+        const startRatio = boundaries[i]
+        const endRatio = i < count - 1 ? boundaries[i + 1] : 1
+        const sliceBuf = sliceAudioBuffer(ctx, cropped, startRatio, endRatio)
+        const targetIndex = i % 16
+        const targetId = `${targetBank}${targetIndex}`
+        audioEngine.setPadBuffer(targetId, sliceBuf)
+        updatedPads.push({
+          id: targetId,
+          buf: sliceBuf,
+          name: `${sourcePad.name.slice(0, 8)} #${i + 1}`,
+          color: PAD_COLORS[targetIndex % PAD_COLORS.length],
+        })
+      }
+
+      setPads((prev) =>
+        prev.map((p) => {
+          const hit = updatedPads.find((u) => u.id === p.id)
+          if (!hit) return p
+          return {
+            ...p,
+            name: hit.name,
+            color: hit.color,
+            hasSample: true,
+            duration: hit.buf.duration,
+            trimStart: 0,
+            trimEnd: 1,
+            pitch: 0,
+            reverse: false,
+            playMode: 'oneshot',
+            chokeGroup: 4,
+            peaks: extractPeaks(hit.buf, 96),
+          }
+        })
+      )
+
+      setActiveBank(targetBank)
+      setSelectedPadId(`${targetBank}0`)
+      showToast(`Auto-chopped "${sourcePad.name}" into ${count} pads in Bank ${targetBank} (Choke 4)`)
+    },
+    [bootAudio, showToast]
+  )
+
+  const handleCropTrim = useCallback(
+    async (padId: string) => {
+      await bootAudio()
+      const buf = audioEngine.getPadBuffer(padId)
+      const pad = padsRef.current.find((p) => p.id === padId)
+      if (!buf || !pad) return
+      const sliced = sliceAudioBuffer(audioEngine.getRawContext(), buf, pad.trimStart, pad.trimEnd)
+      assignBufferToPad(padId, sliced, pad.name)
+      showToast(`Cropped ${pad.name} to ${sliced.duration.toFixed(2)}s`)
+    },
+    [bootAudio, assignBufferToPad, showToast]
+  )
+
+  const handleNormalize = useCallback(
+    async (padId: string) => {
+      await bootAudio()
+      const buf = audioEngine.getPadBuffer(padId)
+      const pad = padsRef.current.find((p) => p.id === padId)
+      if (!buf || !pad) return
+      const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+      assignBufferToPad(padId, norm, pad.name)
+      showToast(`Normalized ${pad.name} to -0.5 dB`)
+    },
+    [bootAudio, assignBufferToPad, showToast]
+  )
+
+  const handleExportWav = useCallback(
+    (padId: string) => {
+      const buf = audioEngine.getPadBuffer(padId)
+      const pad = padsRef.current.find((p) => p.id === padId)
+      if (!buf || !pad) return
+      const blob = audioBufferToWavBlob(buf)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${pad.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.wav`
+      a.click()
+      URL.revokeObjectURL(url)
+      showToast(`Exported ${pad.name}.wav`)
+    },
+    [showToast]
+  )
+
+  const handleClearPad = useCallback(
+    (padId: string) => {
+      audioEngine.setPadBuffer(padId, null)
+      setPads((prev) =>
+        prev.map((p) => (p.id === padId ? createEmptyPad(p.bank, p.index) : p))
+      )
+      showToast(`Cleared pad ${padId}`)
+    },
+    [showToast]
+  )
+
+  const handleImportAudioFile = useCallback(
+    async (padId: string, file: File) => {
+      try {
+        await bootAudio()
+        const buf = await audioEngine.decodeFileToBuffer(file)
+        const cleanName = file.name.replace(/\.[^.]+$/, '')
+        assignBufferToPad(padId, buf, cleanName)
+        showToast(`Loaded "${cleanName}" onto pad ${padId}`)
+      } catch {
+        showToast('Could not decode audio file. Try WAV, MP3, or OGG.')
+      }
+    },
+    [bootAudio, assignBufferToPad, showToast]
+  )
+
+  const handleToggleMicRecord = useCallback(
+    async (targetPadId: string) => {
+      await bootAudio()
+      if (recordingState.mode === 'mic') {
+        const buf = await audioEngine.stopMicRecord()
+        const dest = recordingState.targetPadId ?? targetPadId
+        setRecordingState({ mode: 'idle', targetPadId: null })
+        if (buf) {
+          const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+          assignBufferToPad(dest, norm, `MIC ${dest}`, '#FF4D2E')
+          showToast(`Recorded mic clip (${norm.duration.toFixed(2)}s) to pad ${dest}`)
+        }
+      } else {
+        try {
+          await audioEngine.startMicRecord()
+          setRecordingState({ mode: 'mic', targetPadId })
+          showToast(`Recording microphone into pad ${targetPadId}... Tap STOP when done`)
+        } catch {
+          showToast('Microphone access denied or unavailable.')
+        }
+      }
+    },
+    [bootAudio, recordingState, assignBufferToPad, showToast]
+  )
+
+  const handleToggleResample = useCallback(
+    async (targetPadId: string) => {
+      await bootAudio()
+      if (recordingState.mode === 'resample') {
+        const buf = await audioEngine.stopResample('master')
+        const dest = recordingState.targetPadId ?? targetPadId
+        setRecordingState({ mode: 'idle', targetPadId: null })
+        if (buf) {
+          const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+          assignBufferToPad(dest, norm, `RESAMP ${dest}`, '#3B82F6')
+          showToast(`Resampled master (${norm.duration.toFixed(2)}s) into pad ${dest}`)
+        }
+      } else {
+        await audioEngine.startResample('master')
+        setRecordingState({ mode: 'resample', targetPadId })
+        showToast(`Resampling master output into pad ${targetPadId}...`)
+      }
+    },
+    [bootAudio, recordingState, assignBufferToPad, showToast]
+  )
+
+  // Synth note triggers
+  const handleSynthNoteOn = useCallback(
+    async (note: string) => {
+      await bootAudio()
+      audioEngine.noteOn(note, 0.88)
+      setActiveNotes((prev) => {
+        const next = new Set(prev)
+        next.add(note)
+        return next
+      })
+    },
+    [bootAudio]
+  )
+
+  const handleSynthNoteOff = useCallback((note: string) => {
+    audioEngine.noteOff(note)
+    setActiveNotes((prev) => {
+      if (!prev.has(note)) return prev
+      const next = new Set(prev)
+      next.delete(note)
+      return next
+    })
+  }, [])
+
+  // Synth -> Koala Pad Recording Bridge
+  const handleToggleSynthRecordToPad = useCallback(async () => {
+    await bootAudio()
+    if (recordingState.mode === 'synth') {
+      const buf = await audioEngine.stopResample('synth')
+      const dest = recordingState.targetPadId ?? captureTargetPadId
+      setRecordingState({ mode: 'idle', targetPadId: null })
+      if (buf) {
+        const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+        assignBufferToPad(dest, norm, synthParamsRef.current.presetName.slice(0, 12), '#FFB020')
+        showToast(`Sampled Tone.js Synth to pad ${dest} — switch to SAMPLE to chop it!`)
+      }
+    } else {
+      await audioEngine.startResample('synth')
+      setRecordingState({ mode: 'synth', targetPadId: captureTargetPadId })
+      showToast(`Recording Tone.js Synth to pad ${captureTargetPadId}... Play keys then tap STOP`)
+    }
+  }, [bootAudio, recordingState, captureTargetPadId, assignBufferToPad, showToast])
+
+  // Instant 1-Click Bounce Synth Chord -> Pad
+  const handleQuickBounceChordToPad = useCallback(async () => {
+    await bootAudio()
+    const dest = captureTargetPadId
+    const p = synthParamsRef.current
+    const rootIdx = NOTES_ORDER.indexOf(p.rootNote)
+    const noteAt = (semi: number) => {
+      const total = rootIdx + semi
+      const n = NOTES_ORDER[((total % 12) + 12) % 12]
+      const o = p.octave + Math.floor(total / 12)
+      return `${n}${o}`
+    }
+    const chordNotes = p.engine === 'mono' ? [noteAt(0)] : [noteAt(0), noteAt(3), noteAt(7), noteAt(10)]
+
+    setRecordingState({ mode: 'synth', targetPadId: dest })
+    await audioEngine.startResample('synth')
+    chordNotes.forEach((n) => audioEngine.triggerSynthAttackRelease(n, '2n', undefined, 0.88))
+
+    window.setTimeout(async () => {
+      const buf = await audioEngine.stopResample('synth')
+      setRecordingState({ mode: 'idle', targetPadId: null })
+      if (buf) {
+        const norm = normalizeAudioBuffer(audioEngine.getRawContext(), buf)
+        assignBufferToPad(dest, norm, `${p.presetName.slice(0, 9)} ${p.rootNote}`, '#FFB020')
+        showToast(`Bounced Tone.js "${p.presetName}" chord to pad ${dest}!`)
+      }
+    }, 1350)
+  }, [bootAudio, captureTargetPadId, assignBufferToPad, showToast])
+
+  // Transport Play / Stop
+  const togglePlay = useCallback(async () => {
+    await bootAudio()
+    if (isPlayingRef.current) {
+      audioEngine.stopSequencer()
+      setIsPlaying(false)
+      setCurrentStep(0)
+    } else {
+      const pat = patternsRef.current[activePatternIdxRef.current]
+      audioEngine.setTransportConfig(bpm, swing, pat.length, metronome)
+      setIsPlaying(true)
+      audioEngine.startSequencer((step, time) => {
+        setCurrentStep(step)
+        const activePat = patternsRef.current[activePatternIdxRef.current]
+        if (!activePat) return
+
+        // Trigger pads
+        const allPads = padsRef.current
+        Object.entries(activePat.padSteps).forEach(([padId, steps]) => {
+          const cell = steps[step]
+          if (cell?.active) {
+            const pad = allPads.find((p) => p.id === padId)
+            if (pad?.hasSample) {
+              audioEngine.triggerPad(pad, {
+                velocity: cell.velocity,
+                pitchOffset: cell.pitchOffset,
+                time,
+              })
+              flashPad(padId)
+            }
+          }
+        })
+
+        // Trigger Tone.js Synth events
+        activePat.synthNotes.forEach((ev) => {
+          if (ev.step === step) {
+            const dur16 = Math.max(1, ev.durationSteps)
+            const secPer16 = 60 / (bpm || 92) / 4
+            audioEngine.triggerSynthAttackRelease(ev.note, dur16 * secPer16 * 0.92, time, ev.velocity)
+          }
+        })
+      })
+    }
+  }, [bootAudio, bpm, swing, metronome, flashPad])
+
+  // Load Demo Beat (sets BPM, swing, synth preset, pattern, and starts playback!)
+  const handleLoadDemoBeat = useCallback(
+    async (demoIndex: number) => {
+      await bootAudio()
+      const demo = DEMO_BEATS[demoIndex]
+      if (!demo) return
+      setBpm(demo.bpm)
+      setSwing(demo.swing)
+      setSynthParams({ ...SYNTH_PRESETS[demo.synthPresetIndex] })
+      setPatterns((prev) =>
+        prev.map((p, i) => (i === demoIndex ? structuredClone(demo.pattern) : p))
+      )
+      setActivePatternIndex(demoIndex)
+      showToast(`Loaded "${demo.name}" (${demo.bpm} BPM + ${SYNTH_PRESETS[demo.synthPresetIndex].presetName})`)
+    },
+    [bootAudio, showToast]
+  )
+
+  const handleLoadKit = useCallback(
+    async (kit: 'A' | 'B') => {
+      await bootAudio()
+      const samples = kit === 'A' ? await generateStarterKitA() : await generateStarterKitB()
+      samples.forEach((s) => audioEngine.setPadBuffer(`${kit}${s.padIndex}`, s.buffer))
+      setPads((prev) =>
+        prev.map((pad) => {
+          if (pad.bank !== kit) return pad
+          const match = samples.find((s) => s.padIndex === pad.index)
+          return match ? hydratePadWithSample(pad, match) : pad
+        })
+      )
+      setActiveBank(kit)
+      setSelectedPadId(`${kit}0`)
+      showToast(`Loaded Starter Kit ${kit} (${kit === 'A' ? 'Boom Bap MPC' : 'Electro Acid'})`)
+    },
+    [bootAudio, showToast]
+  )
+
+  // Tap Tempo
+  const handleTapTempo = () => {
+    const now = performance.now()
+    const recent = tapTimesRef.current.filter((t) => now - t < 2400)
+    recent.push(now)
+    tapTimesRef.current = recent.slice(-5)
+    if (recent.length >= 2) {
+      let sum = 0
+      for (let i = 1; i < recent.length; i++) sum += recent[i] - recent[i - 1]
+      const avgMs = sum / (recent.length - 1)
+      const calcBpm = Math.round(Math.max(40, Math.min(220, 60000 / avgMs)))
+      setBpm(calcBpm)
+    }
+  }
+
+  // Sequencer step edits
+  const handleTogglePadStep = (padId: string, step: number) => {
+    setPatterns((prev) =>
+      prev.map((pat, i) => {
+        if (i !== activePatternIndex) return pat
+        const existing = pat.padSteps[padId]
+          ? [...pat.padSteps[padId]]
+          : Array.from({ length: pat.length }, () => ({
+              active: false,
+              velocity: 0.85,
+              pitchOffset: 0,
+            }))
+        while (existing.length < pat.length) {
+          existing.push({ active: false, velocity: 0.85, pitchOffset: 0 })
+        }
+        existing[step] = { ...existing[step], active: !existing[step].active }
+        return { ...pat, padSteps: { ...pat.padSteps, [padId]: existing } }
+      })
+    )
+  }
+
+  const handleToggleSynthNote = (step: number, note: string) => {
+    setPatterns((prev) =>
+      prev.map((pat, i) => {
+        if (i !== activePatternIndex) return pat
+        const exists = pat.synthNotes.some((ev) => ev.step === step && ev.note === note)
+        if (exists) {
+          return {
+            ...pat,
+            synthNotes: pat.synthNotes.filter((ev) => !(ev.step === step && ev.note === note)),
+          }
+        }
+        return {
+          ...pat,
+          synthNotes: [
+            ...pat.synthNotes,
+            {
+              id: `${step}-${note}-${Date.now()}`,
+              step,
+              note,
+              durationSteps: 2,
+              velocity: 0.88,
+            },
+          ],
+        }
+      })
+    )
+  }
+
+  const handleSetPatternLength = (length: 16 | 32) => {
+    setPatterns((prev) =>
+      prev.map((pat, i) => {
+        if (i !== activePatternIndex) return pat
+        const nextPadSteps: PatternData['padSteps'] = {}
+        Object.entries(pat.padSteps).forEach(([k, arr]) => {
+          const copy = arr.slice(0, length)
+          while (copy.length < length) {
+            copy.push({ active: false, velocity: 0.85, pitchOffset: 0 })
+          }
+          nextPadSteps[k] = copy
+        })
+        return {
+          ...pat,
+          length,
+          padSteps: nextPadSteps,
+          synthNotes: pat.synthNotes.filter((n) => n.step < length),
+        }
+      })
+    )
+  }
+
+  const handleDoublePattern = () => {
+    setPatterns((prev) =>
+      prev.map((pat, i) => {
+        if (i !== activePatternIndex) return pat
+        if (pat.length === 32) return pat
+        const nextPadSteps: PatternData['padSteps'] = {}
+        Object.entries(pat.padSteps).forEach(([k, arr]) => {
+          const half = arr.slice(0, 16)
+          while (half.length < 16) half.push({ active: false, velocity: 0.85, pitchOffset: 0 })
+          nextPadSteps[k] = [...half, ...half.map((c) => ({ ...c }))]
+        })
+        const doubledSynth = [
+          ...pat.synthNotes,
+          ...pat.synthNotes.map((ev) => ({
+            ...ev,
+            id: `${ev.id}-2x`,
+            step: ev.step + 16,
+          })),
+        ]
+        return { ...pat, length: 32, padSteps: nextPadSteps, synthNotes: doubledSynth }
+      })
+    )
+    showToast('Doubled pattern to 32 steps')
+  }
+
+  // Keyboard shortcuts (Pads in Sample/Seq/Perform, Piano in Synth, Space for Play/Stop)
+  useEffect(() => {
+    const pressedKeys = new Set<string>()
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+        return
+      }
+      if (e.repeat) return
+
+      if (e.code === 'Space') {
+        e.preventDefault()
+        togglePlay()
+        return
+      }
+
+      const keyLower = e.key.toLowerCase()
+      const keyUpper = e.key.toUpperCase()
+
+      if (mode === 'synth') {
+        if (keyLower === 'z') {
+          setSynthParams((p) => ({ ...p, octave: Math.max(1, p.octave - 1) }))
+          return
+        }
+        if (keyLower === 'x') {
+          setSynthParams((p) => ({ ...p, octave: Math.min(5, p.octave + 1) }))
+          return
+        }
+        const idx = SYNTH_KEY_MAP.indexOf(keyLower)
+        if (idx !== -1 && !pressedKeys.has(keyLower)) {
+          pressedKeys.add(keyLower)
+          const oct = synthParamsRef.current.octave + Math.floor(idx / 12)
+          const note = `${NOTES_ORDER[idx % 12]}${oct}`
+          handleSynthNoteOn(note)
+        }
+        return
+      }
+
+      // Sampler 4x4 pad keys
+      const padIdx = PAD_KEYS.indexOf(keyUpper)
+      if (padIdx !== -1 && !pressedKeys.has(keyUpper)) {
+        pressedKeys.add(keyUpper)
+        const pad = padsRef.current.find((p) => p.bank === activeBank && p.index === padIdx)
+        if (pad) {
+          setSelectedPadId(pad.id)
+          handlePadDown(pad)
+        }
+      }
+    }
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const keyLower = e.key.toLowerCase()
+      const keyUpper = e.key.toUpperCase()
+
+      if (mode === 'synth') {
+        const idx = SYNTH_KEY_MAP.indexOf(keyLower)
+        if (idx !== -1) {
+          pressedKeys.delete(keyLower)
+          const oct = synthParamsRef.current.octave + Math.floor(idx / 12)
+          const note = `${NOTES_ORDER[idx % 12]}${oct}`
+          handleSynthNoteOff(note)
+        }
+        return
+      }
+
+      const padIdx = PAD_KEYS.indexOf(keyUpper)
+      if (padIdx !== -1) {
+        pressedKeys.delete(keyUpper)
+        const pad = padsRef.current.find((p) => p.bank === activeBank && p.index === padIdx)
+        if (pad) handlePadUp(pad)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [mode, activeBank, togglePlay, handlePadDown, handlePadUp, handleSynthNoteOn, handleSynthNoteOff])
+
+  // Optional Web MIDI controller support
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      requestMIDIAccess?: () => Promise<{ inputs: Map<string, { onmidimessage: ((e: { data: Uint8Array }) => void) | null }> }>
+    }
+    if (!nav.requestMIDIAccess) return
+    let active = true
+    nav
+      .requestMIDIAccess()
+      .then((access) => {
+        if (!active) return
+        access.inputs.forEach((input) => {
+          input.onmidimessage = (msg) => {
+            if (!msg.data || msg.data.length < 3) return
+            const status = msg.data[0]
+            const data1 = msg.data[1]
+            const data2 = msg.data[2]
+            const cmd = status & 0xf0
+            if (cmd === 0x90 && data2 > 0) {
+              if (mode === 'synth') {
+                const n = NOTES_ORDER[data1 % 12]
+                const oct = Math.floor(data1 / 12) - 1
+                handleSynthNoteOn(`${n}${oct}`)
+              } else {
+                const padIdx = (data1 - 36) % 16
+                if (padIdx >= 0) {
+                  const pad = padsRef.current.find((p) => p.bank === activeBank && p.index === padIdx)
+                  if (pad) handlePadDown(pad)
+                }
+              }
+            } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+              if (mode === 'synth') {
+                const n = NOTES_ORDER[data1 % 12]
+                const oct = Math.floor(data1 / 12) - 1
+                handleSynthNoteOff(`${n}${oct}`)
+              }
+            }
+          }
+        })
+      })
+      .catch(() => {
+        // Ignore MIDI permission denial
+      })
+    return () => {
+      active = false
+    }
+  }, [mode, activeBank, handlePadDown, handleSynthNoteOn, handleSynthNoteOff])
+
+  const activeFxCount = Object.values(fxState).filter((f) => f.amount > 0.02).length
+
+  return (
+    <div className="hardware-chassis min-h-screen w-full text-[#F5F0E8]">
+      <div className="mx-auto flex max-w-[1440px] flex-col gap-3.5 px-3 py-3 sm:px-5 sm:py-4">
+        {/* TOP HARDWARE CONSOLE HEADER & TRANSPORT */}
+        <header className="hardware-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5">
+          {/* Brand Logo */}
+          <div className="flex items-center gap-3">
+            <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF4D2E] to-[#C82A11] shadow-[0_0_20px_rgba(255,77,46,0.35)]">
+              <div className="grid grid-cols-2 gap-1">
+                <span className="h-2 w-2 rounded-[2px] bg-[#F5F0E8]" />
+                <span className="h-2 w-2 rounded-[2px] bg-[#F5F0E8]/60" />
+                <span className="h-2 w-2 rounded-[2px] bg-[#F5F0E8]/60" />
+                <span className="h-2 w-2 rounded-[2px] bg-[#FFB020]" />
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-extrabold tracking-tight text-[#F5F0E8]">
+                  KOLA <span className="text-[#FF4D2E]">//</span> TONE
+                </h1>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    audioStarted
+                      ? 'bg-[#2CEAA3] shadow-[0_0_8px_#2CEAA3]'
+                      : 'bg-[#FFB020]'
+                  }`}
+                  title={audioStarted ? 'Tone.js Audio Engine Active' : 'Tap any pad or Play to wake audio'}
+                />
+              </div>
+              <p className="font-mono-tech text-[10px] tracking-widest text-[#9C9489] uppercase">
+                SAMPLER + TONE.JS SYNTH
+              </p>
+            </div>
+          </div>
+
+          {/* Koala-inspired 4 Primary Workstation Tabs */}
+          <nav className="flex items-center gap-1 rounded-xl bg-[#11100F] p-1 ring-1 ring-white/5">
+            {(
+              [
+                { id: 'sample', label: 'SAMPLE', icon: Grid2x2, color: '#FF4D2E' },
+                { id: 'synth', label: 'SYNTH', icon: AudioWaveform, color: '#FFB020' },
+                { id: 'sequence', label: 'SEQUENCE', icon: ListMusic, color: '#2CEAA3' },
+                { id: 'perform', label: 'PERFORM', icon: SlidersHorizontal, color: '#3B82F6' },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon
+              const active = mode === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMode(tab.id)}
+                  className={`relative flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-extrabold tracking-wider transition ${
+                    active
+                      ? 'text-[#11100F] shadow-md'
+                      : 'text-[#9C9489] hover:bg-white/5 hover:text-[#F5F0E8]'
+                  }`}
+                  style={active ? { backgroundColor: tab.color } : undefined}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                  {tab.id === 'perform' && activeFxCount > 0 && (
+                    <span className="font-mono-tech ml-0.5 rounded-full bg-black/30 px-1.5 text-[9px] text-white">
+                      {activeFxCount}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* Global Transport, BPM, Metronome, Mini Scope & Master Vol */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={togglePlay}
+              disabled={!kitLoaded}
+              className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold tracking-wider shadow transition active:scale-95 ${
+                isPlaying
+                  ? 'bg-[#FF4D2E] text-white shadow-[0_0_16px_rgba(255,77,46,0.5)]'
+                  : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
+              }`}
+              title="Play / Stop Sequencer (Spacebar)"
+            >
+              {isPlaying ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" /> STOP
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" /> PLAY BEAT
+                </>
+              )}
+            </button>
+
+            {/* BPM Readout & Tap */}
+            <div className="oled-screen flex items-center gap-1.5 rounded-xl px-2.5 py-1">
+              <div className="flex flex-col leading-none">
+                <span className="font-mono-tech text-[8px] text-[#69625A]">BPM</span>
+                <input
+                  type="number"
+                  min={40}
+                  max={220}
+                  value={bpm}
+                  onChange={(e) => setBpm(Math.max(40, Math.min(220, Number(e.target.value) || 92)))}
+                  className="font-mono-tech w-11 bg-transparent text-sm font-bold text-[#FFB020] outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleTapTempo}
+                className="font-mono-tech flex items-center gap-0.5 rounded bg-[#23201E] px-1.5 py-1 text-[9px] font-bold text-[#F5F0E8] hover:bg-[#342F2C]"
+                title="Tap repeatedly to set tempo"
+              >
+                <Hand className="h-2.5 w-2.5 text-[#FFB020]" /> TAP
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMetronome((m) => !m)}
+              className={`rounded-xl p-2 transition ${
+                metronome
+                  ? 'bg-[#FFB020] text-[#11100F]'
+                  : 'bg-[#252220] text-[#9C9489] hover:text-white'
+              }`}
+              title="Toggle Metronome Click"
+            >
+              <Bell className="h-4 w-4" />
+            </button>
+
+            {/* Mini OLED live scope */}
+            <div className="hidden w-28 sm:block">
+              <OledVisualizer height={36} accent="#2CEAA3" compact />
+            </div>
+
+            {/* Master Volume */}
+            <div className="hidden items-center gap-1.5 rounded-xl bg-[#141312] px-2.5 py-1.5 xl:flex">
+              <Volume2 className="h-3.5 w-3.5 text-[#9C9489]" />
+              <input
+                type="range"
+                min={-24}
+                max={4}
+                step={0.5}
+                value={masterVol}
+                onChange={(e) => setMasterVol(parseFloat(e.target.value))}
+                className="tactile-range w-16"
+                title={`Master Volume: ${masterVol} dB`}
+              />
+            </div>
+          </div>
+        </header>
+
+        {/* ACTIVE WORKSTATION VIEW */}
+        <main className="flex-1">
+          {mode === 'sample' && (
+            <SamplerView
+              activeBank={activeBank}
+              onChangeBank={setActiveBank}
+              pads={pads}
+              selectedPadId={selectedPadId}
+              onSelectPad={setSelectedPadId}
+              playheads={playheads}
+              triggeredPadIds={triggeredPadIds}
+              recordingState={recordingState}
+              onPadDown={handlePadDown}
+              onPadUp={handlePadUp}
+              onUpdatePad={handleUpdatePad}
+              onAutoChop={handleAutoChop}
+              onCropTrim={handleCropTrim}
+              onNormalize={handleNormalize}
+              onExportWav={handleExportWav}
+              onClearPad={handleClearPad}
+              onToggleMicRecord={handleToggleMicRecord}
+              onToggleResample={handleToggleResample}
+              onImportAudioFile={handleImportAudioFile}
+              onStopAll={() => {
+                audioEngine.stopAllPads()
+                audioEngine.releaseAllSynthNotes()
+              }}
+              onLoadKit={handleLoadKit}
+            />
+          )}
+
+          {mode === 'synth' && (
+            <SynthView
+              params={synthParams}
+              onChangeParams={(patch) => setSynthParams((prev) => ({ ...prev, ...patch }))}
+              onSelectPreset={(preset) => setSynthParams({ ...preset })}
+              activeNotes={activeNotes}
+              onNoteOn={handleSynthNoteOn}
+              onNoteOff={handleSynthNoteOff}
+              pads={pads}
+              captureTargetPadId={captureTargetPadId}
+              onChangeCaptureTargetPad={setCaptureTargetPadId}
+              isRecordingSynthToPad={recordingState.mode === 'synth'}
+              onToggleSynthRecordToPad={handleToggleSynthRecordToPad}
+              onQuickBounceChordToPad={handleQuickBounceChordToPad}
+            />
+          )}
+
+          {mode === 'sequence' && (
+            <SequencerView
+              patterns={patterns}
+              activePatternIndex={activePatternIndex}
+              onSelectPattern={setActivePatternIndex}
+              currentStep={currentStep}
+              isPlaying={isPlaying}
+              isOverdubRec={isOverdubRec}
+              onToggleOverdubRec={() => setIsOverdubRec((v) => !v)}
+              swing={swing}
+              onChangeSwing={setSwing}
+              activeBank={activeBank}
+              onChangeBank={setActiveBank}
+              pads={pads}
+              onTogglePadStep={handleTogglePadStep}
+              onClearPadTrack={(padId) => {
+                setPatterns((prev) =>
+                  prev.map((pat, i) => {
+                    if (i !== activePatternIndex) return pat
+                    const next = { ...pat.padSteps }
+                    delete next[padId]
+                    return { ...pat, padSteps: next }
+                  })
+                )
+              }}
+              onToggleSynthNote={handleToggleSynthNote}
+              onClearSynthTrack={() => {
+                setPatterns((prev) =>
+                  prev.map((pat, i) =>
+                    i === activePatternIndex ? { ...pat, synthNotes: [] } : pat
+                  )
+                )
+              }}
+              onSetPatternLength={handleSetPatternLength}
+              onDoublePattern={handleDoublePattern}
+              onClearPattern={() => {
+                setPatterns((prev) =>
+                  prev.map((pat, i) =>
+                    i === activePatternIndex
+                      ? { ...pat, padSteps: {}, synthNotes: [] }
+                      : pat
+                  )
+                )
+                showToast(`Cleared Pattern P${activePatternIndex + 1}`)
+              }}
+              onLoadDemoBeat={handleLoadDemoBeat}
+              onAuditionPad={(pad) => handlePadDown(pad)}
+              onAuditionSynthNote={async (note) => {
+                await bootAudio()
+                audioEngine.triggerSynthAttackRelease(note, '8n')
+              }}
+            />
+          )}
+
+          {mode === 'perform' && (
+            <PerformView
+              fxState={fxState}
+              onUpdateFx={(id: PerformFxId, amount: number) =>
+                setFxState((prev) => ({
+                  ...prev,
+                  [id]: { ...prev[id], amount },
+                }))
+              }
+              onToggleHold={(id: PerformFxId) =>
+                setFxState((prev) => ({
+                  ...prev,
+                  [id]: {
+                    ...prev[id],
+                    hold: !prev[id].hold,
+                    amount: prev[id].hold ? 0 : prev[id].amount,
+                  },
+                }))
+              }
+              onToggleHoldAll={() => {
+                const allHeld = Object.values(fxState).every((f) => f.hold)
+                setFxState((prev) => {
+                  const next = { ...prev }
+                  ;(Object.keys(next) as PerformFxId[]).forEach((k) => {
+                    next[k] = {
+                      hold: !allHeld,
+                      amount: allHeld ? 0 : next[k].amount,
+                    }
+                  })
+                  return next
+                })
+              }}
+              onResetAllFx={() => setFxState(INITIAL_FX)}
+              pads={pads}
+              resampleTargetPadId={resampleTargetPadId}
+              onChangeResampleTargetPad={setResampleTargetPadId}
+              isResampling={recordingState.mode === 'resample'}
+              onToggleResample={() => handleToggleResample(resampleTargetPadId)}
+            />
+          )}
+        </main>
+
+        {/* Subtle Hardware Status Footer */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2 text-[11px] text-[#69625A]">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 text-[#FFB020]" />
+            <span>
+              Powered by <span className="text-[#9C9489]">Tone.js</span> &amp; Web Audio API • Inspired by{' '}
+              <span className="text-[#9C9489]">Koala Sampler</span>
+            </span>
+          </div>
+          <div className="font-mono-tech flex items-center gap-3 text-[10px]">
+            <span>PATTERN P{activePatternIndex + 1}</span>
+            <span>STEP {String(currentStep + 1).padStart(2, '0')}/{patterns[activePatternIndex].length}</span>
+            <span>PRESET: {synthParams.presetName.toUpperCase()}</span>
+          </div>
+        </footer>
+      </div>
+
+      {/* Floating Hardware Status Toast */}
+      {toast && (
+        <div className="fixed right-4 bottom-4 z-50 flex items-center gap-2 rounded-xl border border-[#FFB020]/40 bg-[#1B1918]/95 px-4 py-2.5 text-xs font-bold text-[#F5F0E8] shadow-2xl backdrop-blur">
+          <span className="h-2 w-2 rounded-full bg-[#2CEAA3]" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App
