@@ -253,7 +253,7 @@ export const WaveformEditor: React.FC<WaveformEditorProps> = ({
           style={{ touchAction: 'none' }}
         />
         {pad.hasSample && (
-          <div className="font-mono-tech pointer-events-none absolute right-2 bottom-1.5 flex gap-2 text-[9px] text-white/55">
+          <div className="font-mono-tech pointer-events-none absolute top-1.5 right-2 flex gap-2 rounded bg-black/60 px-1.5 py-0.5 text-[9px] text-white/70">
             <span>IN {(pad.trimStart * pad.duration).toFixed(2)}s</span>
             <span>OUT {(pad.trimEnd * pad.duration).toFixed(2)}s</span>
           </div>
