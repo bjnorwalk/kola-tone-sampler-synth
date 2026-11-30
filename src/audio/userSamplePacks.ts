@@ -1,7 +1,7 @@
 import { PAD_COLORS, type BankId, type PadPlayMode } from '../types/audio'
 import type { GeneratedSample } from './starterKits'
 
-export type PackId = 'ep40' | 'aeoner' | 'snapspack'
+export type PackId = 'ep40' | 'aeoner' | 'snapspack' | 'dub'
 
 export interface SamplePackItem {
   padIndex: number
@@ -16,6 +16,7 @@ export const PACK_LABELS: Record<PackId, string> = {
   ep40: 'EP-40 RIDDIM',
   aeoner: 'AEONER OP-1',
   snapspack: 'SNAPSPACK',
+  dub: 'DUB FX & KEYS',
 }
 
 export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
@@ -45,29 +46,40 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
   ],
 
   aeoner: [
+    // Row 1: Keys & Morphing Bass
     { padIndex: 0, name: 'LOFI PIANO', url: '/samples/aeoner/lofi_piano.wav', color: '#FFB020', chokeGroup: 3 },
     { padIndex: 1, name: 'ELEC PIANO', url: '/samples/aeoner/electric_piano.wav', color: '#FFB020', chokeGroup: 3 },
     { padIndex: 2, name: 'CRYSTAL PNO', url: '/samples/aeoner/crystal_piano.wav', color: '#F5D033', chokeGroup: 3 },
     { padIndex: 3, name: 'MORPH BASS', url: '/samples/aeoner/morphing_bass.wav', color: '#FF4D2E', chokeGroup: 2 },
+    // Row 2: Synth Leads
     { padIndex: 4, name: 'RIDDIM SYN', url: '/samples/aeoner/riddim.wav', color: '#2CEAA3', chokeGroup: 3 },
     { padIndex: 5, name: 'KOENJI', url: '/samples/aeoner/koenji.wav', color: '#2CEAA3', chokeGroup: 3 },
     { padIndex: 6, name: 'NETRUNNER', url: '/samples/aeoner/netrunner.wav', color: '#20C4CB', chokeGroup: 3 },
     { padIndex: 7, name: 'SNOWCRASH', url: '/samples/aeoner/snowcrash.wav', color: '#20C4CB', chokeGroup: 3 },
+    // Row 3: Shimmer & Plucks
     { padIndex: 8, name: 'KITSUNE', url: '/samples/aeoner/kitsune.wav', color: '#3B82F6', chokeGroup: 3 },
     { padIndex: 9, name: 'SHIMMER', url: '/samples/aeoner/shimmering_mist.wav', color: '#3B82F6', chokeGroup: 3 },
     { padIndex: 10, name: 'GION', url: '/samples/aeoner/gion.wav', color: '#A855F7', chokeGroup: 3 },
     { padIndex: 11, name: 'TACHYON', url: '/samples/aeoner/tachyon_beams.wav', color: '#EC4899', chokeGroup: 3 },
+    // Row 4: Atmospheric Pads & Drones
+    { padIndex: 12, name: 'CELESTIAL', url: '/samples/aeoner/celestial_arkestra.wav', color: '#A855F7', chokeGroup: 3 },
+    { padIndex: 13, name: 'DARKWATERS', url: '/samples/aeoner/darkwaters.wav', color: '#3B82F6', chokeGroup: 3 },
+    { padIndex: 14, name: 'DISTANT', url: '/samples/aeoner/distant_lights.wav', color: '#20C4CB', chokeGroup: 3 },
+    { padIndex: 15, name: 'SUNN DRONE', url: '/samples/aeoner/sunn.wav', color: '#FF7A2E', chokeGroup: 3 },
   ],
 
   snapspack: [
+    // Row 1: Organic Wood Percussion
     { padIndex: 0, name: 'TREE KICK', url: '/samples/snapspack/treekick.wav', color: '#FF4D2E' },
     { padIndex: 1, name: 'KUBB KICK', url: '/samples/snapspack/kubbkick.wav', color: '#FF4D2E' },
     { padIndex: 2, name: 'KUBB HIT 1', url: '/samples/snapspack/kubb_1.wav', color: '#FF7A2E' },
     { padIndex: 3, name: 'KUBB HIT 2', url: '/samples/snapspack/kubb_2.wav', color: '#FF7A2E' },
+    // Row 2: Shaker, Fiddle & Accordion
     { padIndex: 4, name: 'BLADSHAKER', url: '/samples/snapspack/bladshaker.wav', color: '#FFB020' },
     { padIndex: 5, name: 'FIOL F3', url: '/samples/snapspack/skogsfiol_f3.wav', color: '#2CEAA3', chokeGroup: 3 },
     { padIndex: 6, name: 'FIOL C4', url: '/samples/snapspack/skogsfiol_c4.wav', color: '#2CEAA3', chokeGroup: 3 },
     { padIndex: 7, name: 'DRAGSPEL A', url: '/samples/snapspack/dragspel_a2.wav', color: '#20C4CB', chokeGroup: 3 },
+    // Row 3: Accordion & Acoustic Phrases
     { padIndex: 8, name: 'DRAGSPEL G', url: '/samples/snapspack/dragspel_g3.wav', color: '#20C4CB', chokeGroup: 3 },
     { padIndex: 9, name: 'SNAPSDAGS', url: '/samples/snapspack/snapsdags.wav', color: '#3B82F6' },
     { padIndex: 10, name: 'DYK I VIK', url: '/samples/snapspack/dyk_i_vik.wav', color: '#A855F7' },
@@ -78,13 +90,61 @@ export const USER_SAMPLE_PACKS: Record<PackId, SamplePackItem[]> = {
       color: '#EC4899',
       playMode: 'loop',
     },
+    // Row 4: Acoustic Loops & Field Foley
+    {
+      padIndex: 12,
+      name: 'FIOL LOOP',
+      url: '/samples/snapspack/skogsfiol_1.wav',
+      color: '#2CEAA3',
+      playMode: 'loop',
+    },
+    {
+      padIndex: 13,
+      name: 'VALS LOOP',
+      url: '/samples/snapspack/dragspelsvals.wav',
+      color: '#20C4CB',
+      playMode: 'loop',
+    },
+    {
+      padIndex: 14,
+      name: 'SOMMARNATT',
+      url: '/samples/snapspack/sommarnatt.wav',
+      color: '#3B82F6',
+      playMode: 'loop',
+    },
+    { padIndex: 15, name: 'BUZZ BI', url: '/samples/snapspack/bi.wav', color: '#FFB020' },
+  ],
+
+  dub: [
+    // Row 1: Dub Percussion & Bass
+    { padIndex: 0, name: 'BONGO', url: '/samples/dub/bongo.wav', color: '#FF7A2E' },
+    { padIndex: 1, name: 'TIMBALE', url: '/samples/dub/timbale.wav', color: '#FF7A2E' },
+    { padIndex: 2, name: 'COWBELL', url: '/samples/dub/cowbell.wav', color: '#FFB020' },
+    { padIndex: 3, name: 'GROWL BASS', url: '/samples/dub/growl_bass.wav', color: '#FF4D2E', chokeGroup: 2 },
+    // Row 2: Melodic Dub Instruments
+    { padIndex: 4, name: 'MELODICA', url: '/samples/dub/melodica.wav', color: '#2CEAA3', chokeGroup: 3 },
+    { padIndex: 5, name: 'HAMMOND', url: '/samples/dub/hammond.wav', color: '#2CEAA3', chokeGroup: 3 },
+    { padIndex: 6, name: 'CLAVINET', url: '/samples/dub/clavinet.wav', color: '#20C4CB', chokeGroup: 3 },
+    { padIndex: 7, name: 'HORN LEAD', url: '/samples/dub/horn_lead.wav', color: '#20C4CB', chokeGroup: 3 },
+    // Row 3: Sound System FX & Chop Break (Row 4 D12-D15 stays open for live capture!)
+    { padIndex: 8, name: 'FOGHORN', url: '/samples/dub/foghorn.wav', color: '#3B82F6' },
+    { padIndex: 9, name: 'BACKSPIN', url: '/samples/dub/backspin.wav', color: '#A855F7' },
+    { padIndex: 10, name: 'CHAMPION', url: '/samples/dub/champion.wav', color: '#EC4899' },
+    {
+      padIndex: 11,
+      name: 'RIGO BREAK',
+      url: '/samples/dub/rigo_break_94.wav',
+      color: '#FF4D2E',
+      playMode: 'loop',
+    },
   ],
 }
 
-export const BANK_DEFAULT_PACK: Partial<Record<BankId, PackId>> = {
+export const BANK_DEFAULT_PACK: Record<BankId, PackId> = {
   A: 'ep40',
   B: 'aeoner',
   C: 'snapspack',
+  D: 'dub',
 }
 
 /**

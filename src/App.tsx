@@ -96,7 +96,7 @@ export function App() {
   // Synth State
   const [synthParams, setSynthParams] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[3] }))
   const [activeNotes, setActiveNotes] = useState<Set<string>>(() => new Set())
-  const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D0')
+  const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D12')
 
   // Sequencer & Transport State
   const [patterns, setPatterns] = useState<PatternData[]>(() => buildInitialPatterns())
@@ -111,7 +111,7 @@ export function App() {
 
   // Perform FX State
   const [fxState, setFxState] = useState<PerformFxState>(INITIAL_FX)
-  const [resampleTargetPadId, setResampleTargetPadId] = useState<string>('D1')
+  const [resampleTargetPadId, setResampleTargetPadId] = useState<string>('D13')
 
   // Recording state (mic / resample / synth-to-pad)
   const [recordingState, setRecordingState] = useState<{
@@ -155,14 +155,15 @@ export function App() {
     }
   }, [fxState, masterVol])
 
-  // Load user's curated audio packs (Bank A: EP-40 Riddim, Bank B: Aeoner OP-1 Field, Bank C: Snapspack)
+  // Load user's curated audio packs (A: EP-40 Riddim, B: Aeoner OP-1 Field, C: Snapspack, D: Dub FX + 4 open capture slots)
   useEffect(() => {
     let cancelled = false
     async function loadInitialKits() {
-      const [ep40, aeoner, snapspack] = await Promise.all([
+      const [ep40, aeoner, snapspack, dub] = await Promise.all([
         loadSamplePack('ep40'),
         loadSamplePack('aeoner'),
         loadSamplePack('snapspack'),
+        loadSamplePack('dub'),
       ])
       if (cancelled) return
 
@@ -172,6 +173,7 @@ export function App() {
       bankA.forEach((s) => audioEngine.setPadBuffer(`A${s.padIndex}`, s.buffer))
       aeoner.forEach((s) => audioEngine.setPadBuffer(`B${s.padIndex}`, s.buffer))
       snapspack.forEach((s) => audioEngine.setPadBuffer(`C${s.padIndex}`, s.buffer))
+      dub.forEach((s) => audioEngine.setPadBuffer(`D${s.padIndex}`, s.buffer))
 
       setPads((prev) =>
         prev.map((pad) => {
@@ -185,6 +187,10 @@ export function App() {
           }
           if (pad.bank === 'C') {
             const match = snapspack.find((s) => s.padIndex === pad.index)
+            if (match) return hydratePadWithSample(pad, match)
+          }
+          if (pad.bank === 'D') {
+            const match = dub.find((s) => s.padIndex === pad.index)
             if (match) return hydratePadWithSample(pad, match)
           }
           return pad
@@ -341,15 +347,16 @@ export function App() {
       const boundaries = detectTransients(cropped, slices)
       const count = boundaries.length
 
-      // Place chopped slices cleanly in Bank D so curated Banks A/B/C stay intact
+      // Place 4-slice chops into open scratch row D12-D15, and 8-slice chops into D8-D15
       const targetBank: BankId = 'D'
+      const startSlot = count <= 4 ? 12 : count <= 8 ? 8 : 0
 
       const updatedPads: { id: string; buf: AudioBuffer; name: string; color: string }[] = []
       for (let i = 0; i < count; i++) {
         const startRatio = boundaries[i]
         const endRatio = i < count - 1 ? boundaries[i + 1] : 1
         const sliceBuf = sliceAudioBuffer(ctx, cropped, startRatio, endRatio)
-        const targetIndex = i % 16
+        const targetIndex = (startSlot + i) % 16
         const targetId = `${targetBank}${targetIndex}`
         audioEngine.setPadBuffer(targetId, sliceBuf)
         updatedPads.push({
@@ -382,8 +389,8 @@ export function App() {
       )
 
       setActiveBank(targetBank)
-      setSelectedPadId(`${targetBank}0`)
-      showToast(`Auto-chopped "${sourcePad.name}" into ${count} pads in Bank ${targetBank} (Choke 4)`)
+      setSelectedPadId(`${targetBank}${startSlot}`)
+      showToast(`Auto-chopped "${sourcePad.name}" into ${count} pads (${targetBank}${startSlot + 1}–${targetBank}${startSlot + count}, Choke 4)`)
     },
     [bootAudio, showToast]
   )
@@ -639,12 +646,13 @@ export function App() {
   )
 
   const handleLoadKit = useCallback(
-    async (kit: 'ep40' | 'aeoner' | 'snapspack' | 'synth') => {
+    async (kit: 'ep40' | 'aeoner' | 'snapspack' | 'dub' | 'synth') => {
       await bootAudio()
-      const bankMap: Record<'ep40' | 'aeoner' | 'snapspack' | 'synth', BankId> = {
+      const bankMap: Record<'ep40' | 'aeoner' | 'snapspack' | 'dub' | 'synth', BankId> = {
         ep40: 'A',
         aeoner: 'B',
         snapspack: 'C',
+        dub: 'D',
         synth: 'D',
       }
       const targetBank = bankMap[kit]

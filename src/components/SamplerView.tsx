@@ -37,7 +37,7 @@ interface SamplerViewProps {
   onToggleResample: (targetPadId: string) => void
   onImportAudioFile: (padId: string, file: File) => void
   onStopAll: () => void
-  onLoadKit: (kit: 'ep40' | 'aeoner' | 'snapspack' | 'synth') => void
+  onLoadKit: (kit: 'ep40' | 'aeoner' | 'snapspack' | 'dub' | 'synth') => void
 }
 
 export const SamplerView: React.FC<SamplerViewProps> = ({
@@ -356,6 +356,13 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
               className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
             >
               <Disc3 className="h-3 w-3 text-[#2CEAA3]" /> C: SNAPSPACK
+            </button>
+            <button
+              type="button"
+              onClick={() => onLoadKit('dub')}
+              className="flex items-center gap-1 rounded-md bg-[#2B2825] px-2 py-1 text-[10px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
+            >
+              <Disc3 className="h-3 w-3 text-[#A855F7]" /> D: DUB FX
             </button>
             <button
               type="button"
