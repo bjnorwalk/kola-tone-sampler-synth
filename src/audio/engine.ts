@@ -194,10 +194,10 @@ class KolaAudioEngine {
       this.synthBus
     )
 
-    // Filter LFO
-    this.synthLfo = new Tone.LFO({ frequency: 1.5, min: 400, max: 3200, type: 'sine' }).start()
+    // Filter LFO -> synthFilter.detune (in cents) so synthFilter.frequency is NEVER overridden!
+    this.synthLfo = new Tone.LFO({ frequency: 1.5, min: -1800, max: 1800, type: 'sine' }).start()
     this.synthLfo.amplitude.value = 0.15
-    this.synthLfo.connect(this.synthFilter.frequency)
+    this.synthLfo.connect(this.synthFilter.detune)
 
     // Main Tone.js Synth Engines
     this.polySynth = new Tone.PolySynth(Tone.Synth, {
@@ -487,11 +487,10 @@ class KolaAudioEngine {
     this.synthLfo.frequency.rampTo(p.lfoRate, 0.05)
 
     if (p.lfoTarget === 'filter') {
-      const minF = Math.max(70, p.filterCutoff * (1 - effectiveDepth * 0.78))
-      const maxF = Math.min(16000, p.filterCutoff * (1 + effectiveDepth * 1.5))
-      this.synthLfo.min = minF
-      this.synthLfo.max = maxF
-      this.synthLfo.amplitude.rampTo(effectiveDepth, 0.05)
+      // Musical octave sweep in cents (+/- 2400 cents = +/- 2 octaves) on synthFilter.detune
+      this.synthLfo.min = -2400
+      this.synthLfo.max = 2400
+      this.synthLfo.amplitude.rampTo(Math.max(0, Math.min(1, effectiveDepth)), 0.05)
       this.synthVibrato.wet.rampTo(0, 0.04)
       this.synthTremolo.wet.rampTo(0, 0.04)
     } else if (p.lfoTarget === 'pitch') {
@@ -653,7 +652,6 @@ class KolaAudioEngine {
   private triggerFilterKick(time: number): void {
     const p = this.currentSynthParams
     if (!p || p.engine === 'mono' || p.filterEnvAmount <= 0.15) return
-    if (p.lfoTarget === 'filter' && (p.lfoDepth + this.modWheelAmount) > 0.2) return
     const base = Math.max(80, p.filterCutoff)
     const peak = Math.min(16500, base * Math.pow(2, p.filterEnvAmount * 0.7))
     try {

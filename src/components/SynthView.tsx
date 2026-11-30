@@ -291,7 +291,13 @@ export const SynthView: React.FC<SynthViewProps> = ({
                 <button
                   key={cat}
                   type="button"
-                  onClick={() => setSelectedCategory(cat)}
+                  onClick={() => {
+                    setSelectedCategory(cat)
+                    if (cat !== 'ALL') {
+                      const first = allPresets.find((p) => p.category === cat)
+                      if (first && params.category !== cat) onSelectPreset(first)
+                    }
+                  }}
                   className={`font-mono-tech rounded px-1.5 py-1 text-[9px] font-bold transition ${
                     selectedCategory === cat
                       ? 'bg-[#2CEAA3] text-[#11100F]'
