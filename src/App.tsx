@@ -99,7 +99,11 @@ export function App() {
   const [userPresets, setUserPresets] = useState<SynthParams[]>(() => {
     try {
       const saved = localStorage.getItem('kola-tone-user-patches-v1')
-      return saved ? (JSON.parse(saved) as SynthParams[]) : []
+      if (!saved) return []
+      const parsed = JSON.parse(saved) as Partial<SynthParams>[]
+      return Array.isArray(parsed)
+        ? parsed.map((p) => ({ ...SYNTH_PRESETS[0], ...p }))
+        : []
     } catch {
       return []
     }

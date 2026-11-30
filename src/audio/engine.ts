@@ -34,6 +34,32 @@ const HPF_FREQS: Record<0 | 1 | 2 | 3, number> = {
   3: 680,
 }
 
+function clampNum(val: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback
+  return Math.max(min, Math.min(max, n))
+}
+
+function safeRamp(
+  param: { rampTo: (v: number, t: number) => unknown } | undefined,
+  val: number,
+  time = 0.04
+): void {
+  if (!param || !Number.isFinite(val)) return
+  try {
+    param.rampTo(val, time)
+  } catch {
+    // Guard against Web Audio / Tone.js transient param range checks
+  }
+}
+
+function safeCall(fn: () => void): void {
+  try {
+    fn()
+  } catch {
+    // Prevent Tone.js audio graph edge cases from crashing the React UI
+  }
+}
+
 class KolaAudioEngine {
   private initialized = false
   private buffers = new Map<string, AudioBuffer>()
@@ -481,163 +507,209 @@ class KolaAudioEngine {
   private applyLfoAndWheels(): void {
     if (!this.initialized || !this.currentSynthParams) return
     const p = this.currentSynthParams
-    const effectiveDepth = Math.min(1, p.lfoDepth + this.modWheelAmount * 0.65)
+    const lfoRate = clampNum(p.lfoRate, 0.05, 20, 1.5)
+    const lfoDepth = clampNum(p.lfoDepth, 0, 1, 0.15)
+    const effectiveDepth = Math.max(0, Math.min(1, lfoDepth + this.modWheelAmount * 0.65))
+    const lfoTarget = p.lfoTarget ?? 'filter'
+    const lfoWaveform = p.lfoWaveform ?? 'sine'
 
-    this.synthLfo.type = p.lfoWaveform
-    this.synthLfo.frequency.rampTo(p.lfoRate, 0.05)
+    safeCall(() => {
+      this.synthLfo.type = lfoWaveform
+    })
+    safeRamp(this.synthLfo.frequency, lfoRate, 0.05)
 
-    if (p.lfoTarget === 'filter') {
-      // Musical octave sweep in cents (+/- 2400 cents = +/- 2 octaves) on synthFilter.detune
-      this.synthLfo.min = -2400
-      this.synthLfo.max = 2400
-      this.synthLfo.amplitude.rampTo(Math.max(0, Math.min(1, effectiveDepth)), 0.05)
-      this.synthVibrato.wet.rampTo(0, 0.04)
-      this.synthTremolo.wet.rampTo(0, 0.04)
-    } else if (p.lfoTarget === 'pitch') {
-      this.synthLfo.amplitude.rampTo(0, 0.04)
-      this.synthVibrato.frequency.rampTo(p.lfoRate, 0.04)
-      this.synthVibrato.depth.rampTo(Math.min(1, 0.1 + effectiveDepth * 0.75), 0.04)
-      this.synthVibrato.wet.rampTo(effectiveDepth > 0.01 ? 1 : 0, 0.04)
-      this.synthTremolo.wet.rampTo(0, 0.04)
+    if (lfoTarget === 'filter') {
+      safeCall(() => {
+        this.synthLfo.min = -2400
+        this.synthLfo.max = 2400
+      })
+      safeRamp(this.synthLfo.amplitude, effectiveDepth, 0.05)
+      safeRamp(this.synthVibrato.wet, 0, 0.04)
+      safeRamp(this.synthTremolo.wet, 0, 0.04)
+    } else if (lfoTarget === 'pitch') {
+      safeRamp(this.synthLfo.amplitude, 0, 0.04)
+      safeRamp(this.synthVibrato.frequency, lfoRate, 0.04)
+      safeRamp(this.synthVibrato.depth, Math.min(1, 0.1 + effectiveDepth * 0.75), 0.04)
+      safeRamp(this.synthVibrato.wet, effectiveDepth > 0.01 ? 1 : 0, 0.04)
+      safeRamp(this.synthTremolo.wet, 0, 0.04)
     } else {
-      // amp tremolo
-      this.synthLfo.amplitude.rampTo(0, 0.04)
-      this.synthVibrato.wet.rampTo(0, 0.04)
-      this.synthTremolo.frequency.rampTo(p.lfoRate, 0.04)
-      this.synthTremolo.depth.rampTo(effectiveDepth * 0.85, 0.04)
-      this.synthTremolo.wet.rampTo(effectiveDepth > 0.01 ? 1 : 0, 0.04)
+      safeRamp(this.synthLfo.amplitude, 0, 0.04)
+      safeRamp(this.synthVibrato.wet, 0, 0.04)
+      safeRamp(this.synthTremolo.frequency, lfoRate, 0.04)
+      safeRamp(this.synthTremolo.depth, effectiveDepth * 0.85, 0.04)
+      safeRamp(this.synthTremolo.wet, effectiveDepth > 0.01 ? 1 : 0, 0.04)
     }
   }
 
   setPitchBend(semitones: number): void {
-    this.pitchBendSemitones = Math.max(-2, Math.min(2, semitones))
+    this.pitchBendSemitones = clampNum(semitones, -2, 2, 0)
     if (!this.initialized) return
-    this.synthPitchShift.pitch = this.pitchBendSemitones
+    safeCall(() => {
+      this.synthPitchShift.pitch = this.pitchBendSemitones
+    })
   }
 
   setModWheel(amount: number): void {
-    this.modWheelAmount = Math.max(0, Math.min(1, amount))
+    this.modWheelAmount = clampNum(amount, 0, 1, 0)
     this.applyLfoAndWheels()
   }
 
   applySynthParams(params: SynthParams): void {
+    const prev = this.currentSynthParams
     this.currentSynthParams = params
     if (!this.initialized) return
 
-    this.synthBus.gain.rampTo(Tone.dbToGain(params.volume), 0.04)
+    const volume = clampNum(params.volume, -36, 6, -6)
+    const subLevel = clampNum(params.subLevel, 0, 1, 0.25)
+    const noiseLevel = clampNum(params.noiseLevel, 0, 1, 0)
+    const attack = clampNum(params.attack, 0.002, 2.5, 0.02)
+    const decay = clampNum(params.decay, 0.01, 3.0, 0.35)
+    const sustain = clampNum(params.sustain, 0, 1, 0.6)
+    const release = clampNum(params.release, 0.02, 4.0, 0.5)
+    const filterCutoff = clampNum(params.filterCutoff, 60, 16000, 1800)
+    const filterResonance = clampNum(params.filterResonance, 0.5, 18, 2)
+    const filterEnvAmount = clampNum(params.filterEnvAmount, 0, 4.5, 1.5)
+    const filterDecay = clampNum(params.filterDecay, 0.02, 2.5, 0.35)
+    const detune = clampNum(params.detune, -100, 100, 0)
+    const glide = clampNum(params.glide, 0, 0.5, 0.02)
+    const fmHarmonicity = clampNum(params.fmHarmonicity, 0.25, 16, 2)
+    const fmModIndex = clampNum(params.fmModIndex, 0, 30, 4)
+    const drive = clampNum(params.drive, 0, 1, 0.1)
+    const delayMix = clampNum(params.delayMix, 0, 0.9, 0.2)
+    const reverbMix = clampNum(params.reverbMix, 0, 0.9, 0.3)
+    const hpfLevel = (params.hpfLevel ?? 0) as 0 | 1 | 2 | 3
+    const oscType = params.oscType ?? 'sawtooth'
+    const filterType = params.filterType ?? 'lowpass'
+    const junoChorus = params.junoChorus ?? 'off'
+
+    safeRamp(this.synthBus.gain, Tone.dbToGain(volume), 0.04)
 
     // Sub-Oscillator & Noise Mixer
-    this.subGain.gain.rampTo(params.subLevel * 0.55, 0.03)
-    this.noiseGain.gain.rampTo(params.noiseLevel * 0.35, 0.03)
-    this.noiseEnv.set({
-      attack: Math.max(0.004, params.attack),
-      decay: Math.max(0.03, params.decay),
-      sustain: params.sustain * 0.45,
-      release: Math.max(0.04, params.release),
+    safeRamp(this.subGain.gain, subLevel * 0.55, 0.03)
+    safeRamp(this.noiseGain.gain, noiseLevel * 0.35, 0.03)
+    safeCall(() => {
+      this.noiseEnv.set({
+        attack: Math.max(0.004, attack),
+        decay: Math.max(0.03, decay),
+        sustain: sustain * 0.45,
+        release: Math.max(0.04, release),
+      })
     })
 
     // Juno HPF + 24dB Ladder VCF
-    this.synthHpf.frequency.rampTo(HPF_FREQS[params.hpfLevel], 0.03)
-    this.synthFilter.type = params.filterType
-    this.synthFilter.frequency.rampTo(params.filterCutoff, 0.04)
-    this.synthFilter.Q.rampTo(params.filterResonance, 0.04)
+    safeRamp(this.synthHpf.frequency, HPF_FREQS[hpfLevel] ?? 20, 0.03)
+    safeCall(() => {
+      if (this.synthFilter.type !== filterType) {
+        this.synthFilter.type = filterType
+      }
+    })
+    safeRamp(this.synthFilter.frequency, filterCutoff, 0.04)
+    safeRamp(this.synthFilter.Q, filterResonance, 0.04)
 
     // LFO Routing Matrix
     this.applyLfoAndWheels()
 
     // Iconic Roland Juno-106 Chorus I / II / I+II
-    if (params.junoChorus === 'off') {
-      this.synthChorus.wet.rampTo(0, 0.04)
-    } else if (params.junoChorus === 'I') {
-      this.synthChorus.frequency.rampTo(0.52, 0.05)
-      this.synthChorus.depth = 0.55
-      this.synthChorus.wet.rampTo(0.45, 0.04)
-    } else if (params.junoChorus === 'II') {
-      this.synthChorus.frequency.rampTo(0.86, 0.05)
-      this.synthChorus.depth = 0.8
-      this.synthChorus.wet.rampTo(0.65, 0.04)
+    if (junoChorus === 'off') {
+      safeRamp(this.synthChorus.wet, 0, 0.04)
+    } else if (junoChorus === 'I') {
+      safeRamp(this.synthChorus.frequency, 0.52, 0.05)
+      safeCall(() => { this.synthChorus.depth = 0.55 })
+      safeRamp(this.synthChorus.wet, 0.45, 0.04)
+    } else if (junoChorus === 'II') {
+      safeRamp(this.synthChorus.frequency, 0.86, 0.05)
+      safeCall(() => { this.synthChorus.depth = 0.8 })
+      safeRamp(this.synthChorus.wet, 0.65, 0.04)
     } else {
-      // I+II lush stereo swirl
-      this.synthChorus.frequency.rampTo(1.35, 0.05)
-      this.synthChorus.depth = 0.95
-      this.synthChorus.wet.rampTo(0.8, 0.04)
+      safeRamp(this.synthChorus.frequency, 1.35, 0.05)
+      safeCall(() => { this.synthChorus.depth = 0.95 })
+      safeRamp(this.synthChorus.wet, 0.8, 0.04)
     }
 
-    this.synthDrive.distortion = 0.2 + params.drive * 0.8
-    this.synthDrive.wet.rampTo(params.drive * 0.78, 0.04)
-    this.synthDelay.delayTime.value = params.delayTime
-    this.synthDelay.wet.rampTo(params.delayMix, 0.04)
-    this.synthReverb.wet.rampTo(params.reverbMix, 0.04)
-
-    // Update Instruments
-    this.polySynth.set({
-      oscillator: { type: params.oscType as never },
-      detune: params.detune,
-      envelope: {
-        attack: params.attack,
-        decay: params.decay,
-        sustain: params.sustain,
-        release: params.release,
-      },
+    safeCall(() => {
+      this.synthDrive.distortion = 0.2 + drive * 0.8
     })
-
-    this.subSynth.set({
-      envelope: {
-        attack: params.attack,
-        decay: params.decay,
-        sustain: params.sustain,
-        release: params.release,
-      },
+    safeRamp(this.synthDrive.wet, drive * 0.78, 0.04)
+    safeCall(() => {
+      this.synthDelay.delayTime.value = params.delayTime ?? '8n.'
     })
+    safeRamp(this.synthDelay.wet, delayMix, 0.04)
+    safeRamp(this.synthReverb.wet, reverbMix, 0.04)
 
-    this.fmSynth.set({
-      harmonicity: params.fmHarmonicity,
-      modulationIndex: params.fmModIndex,
-      detune: params.detune,
-      oscillator: { type: params.oscType.replace('fat', '') as never },
-      envelope: {
-        attack: params.attack,
-        decay: params.decay,
-        sustain: params.sustain,
-        release: params.release,
-      },
-    })
+    // Only mutate oscillator/envelope voice definitions when sound-shaping params actually changed
+    // (skip when user only changes UI-level controls like scaleLock, rootNote, octave, or arpMode)
+    const voiceChanged =
+      !prev ||
+      prev.oscType !== oscType ||
+      prev.detune !== detune ||
+      prev.attack !== attack ||
+      prev.decay !== decay ||
+      prev.sustain !== sustain ||
+      prev.release !== release ||
+      prev.glide !== glide ||
+      prev.fmHarmonicity !== fmHarmonicity ||
+      prev.fmModIndex !== fmModIndex ||
+      prev.filterType !== filterType ||
+      prev.filterCutoff !== filterCutoff ||
+      prev.filterResonance !== filterResonance ||
+      prev.filterEnvAmount !== filterEnvAmount ||
+      prev.filterDecay !== filterDecay
 
-    this.duoSynth.set({
-      harmonicity: params.fmHarmonicity,
-      detune: params.detune,
-      oscillator: { type: params.oscType as never },
-      envelope: {
-        attack: params.attack,
-        decay: params.decay,
-        sustain: params.sustain,
-        release: params.release,
-      },
-    })
+    if (voiceChanged) {
+      safeCall(() => {
+        this.polySynth.set({
+          oscillator: { type: oscType as never },
+          detune,
+          envelope: { attack, decay, sustain, release },
+        })
+      })
 
-    this.monoSynth.portamento = params.glide
-    this.monoSynth.set({
-      oscillator: { type: params.oscType as never },
-      detune: params.detune,
-      filter: {
-        type: params.filterType,
-        Q: params.filterResonance,
-      },
-      envelope: {
-        attack: params.attack,
-        decay: params.decay,
-        sustain: params.sustain,
-        release: params.release,
-      },
-      filterEnvelope: {
-        attack: Math.max(0.004, params.attack * 0.7),
-        decay: params.filterDecay,
-        sustain: params.sustain * 0.35,
-        release: params.release,
-        baseFrequency: Math.max(60, params.filterCutoff * 0.45),
-        octaves: Math.max(0.2, params.filterEnvAmount),
-      },
-    })
+      safeCall(() => {
+        this.subSynth.set({
+          envelope: { attack, decay, sustain, release },
+        })
+      })
+
+      safeCall(() => {
+        this.fmSynth.set({
+          harmonicity: fmHarmonicity,
+          modulationIndex: fmModIndex,
+          detune,
+          oscillator: { type: oscType.replace('fat', '') as never },
+          envelope: { attack, decay, sustain, release },
+        })
+      })
+
+      safeCall(() => {
+        this.duoSynth.set({
+          harmonicity: fmHarmonicity,
+          detune,
+          oscillator: { type: oscType as never },
+          envelope: { attack, decay, sustain, release },
+        })
+      })
+
+      safeCall(() => {
+        this.monoSynth.portamento = glide
+        this.monoSynth.set({
+          oscillator: { type: oscType as never },
+          detune,
+          filter: {
+            type: filterType,
+            Q: filterResonance,
+          },
+          envelope: { attack, decay, sustain, release },
+          filterEnvelope: {
+            attack: Math.max(0.004, attack * 0.7),
+            decay: filterDecay,
+            sustain: sustain * 0.35,
+            release,
+            baseFrequency: Math.max(60, filterCutoff * 0.45),
+            octaves: Math.max(0.2, filterEnvAmount),
+          },
+        })
+      })
+    }
 
     if (!params.arpEnabled) {
       this.stopArpLoop()
@@ -863,38 +935,40 @@ class KolaAudioEngine {
   applyPerformFx(fx: PerformFxState): void {
     if (!this.initialized) return
 
-    this.stutterAmount = fx.stutter.amount
+    this.stutterAmount = clampNum(fx.stutter.amount, 0, 1, 0)
     if (this.stutterAmount <= 0.03) {
-      this.fxStutterGain.gain.rampTo(1, 0.02)
+      safeRamp(this.fxStutterGain.gain, 1, 0.02)
     }
 
-    const lpfAmt = fx.lpf.amount
+    const lpfAmt = clampNum(fx.lpf.amount, 0, 1, 0)
     if (lpfAmt <= 0.02) {
-      this.fxLpf.frequency.rampTo(20000, 0.04)
-      this.fxLpf.Q.rampTo(1, 0.04)
+      safeRamp(this.fxLpf.frequency, 20000, 0.04)
+      safeRamp(this.fxLpf.Q, 1, 0.04)
     } else {
       const freq = 20000 * Math.pow(140 / 20000, Math.pow(lpfAmt, 0.72))
-      this.fxLpf.frequency.rampTo(freq, 0.03)
-      this.fxLpf.Q.rampTo(1.5 + lpfAmt * 7.5, 0.03)
+      safeRamp(this.fxLpf.frequency, freq, 0.03)
+      safeRamp(this.fxLpf.Q, 1.5 + lpfAmt * 7.5, 0.03)
     }
 
-    const hpfAmt = fx.hpf.amount
+    const hpfAmt = clampNum(fx.hpf.amount, 0, 1, 0)
     if (hpfAmt <= 0.02) {
-      this.fxHpf.frequency.rampTo(20, 0.04)
-      this.fxHpf.Q.rampTo(1, 0.04)
+      safeRamp(this.fxHpf.frequency, 20, 0.04)
+      safeRamp(this.fxHpf.Q, 1, 0.04)
     } else {
       const freq = 25 * Math.pow(4600 / 25, Math.pow(hpfAmt, 0.8))
-      this.fxHpf.frequency.rampTo(freq, 0.03)
-      this.fxHpf.Q.rampTo(1.5 + hpfAmt * 6.5, 0.03)
+      safeRamp(this.fxHpf.frequency, freq, 0.03)
+      safeRamp(this.fxHpf.Q, 1.5 + hpfAmt * 6.5, 0.03)
     }
 
-    this.fxCrush.wet.rampTo(fx.crush.amount * 0.88, 0.03)
-    this.fxDrive.wet.rampTo(fx.drive.amount * 0.85, 0.03)
-    this.fxVibrato.wet.rampTo(fx.vibrato.amount, 0.03)
-    this.fxVibrato.depth.rampTo(0.15 + fx.vibrato.amount * 0.8, 0.03)
-    this.fxDelay.wet.rampTo(fx.delay.amount * 0.76, 0.03)
-    this.fxDelay.feedback.rampTo(0.25 + fx.delay.amount * 0.52, 0.03)
-    this.fxReverb.wet.rampTo(fx.reverb.amount * 0.82, 0.04)
+    safeRamp(this.fxCrush.wet, clampNum(fx.crush.amount, 0, 1, 0) * 0.88, 0.03)
+    safeRamp(this.fxDrive.wet, clampNum(fx.drive.amount, 0, 1, 0) * 0.85, 0.03)
+    const vib = clampNum(fx.vibrato.amount, 0, 1, 0)
+    safeRamp(this.fxVibrato.wet, vib, 0.03)
+    safeRamp(this.fxVibrato.depth, 0.15 + vib * 0.8, 0.03)
+    const del = clampNum(fx.delay.amount, 0, 1, 0)
+    safeRamp(this.fxDelay.wet, del * 0.76, 0.03)
+    safeRamp(this.fxDelay.feedback, 0.25 + del * 0.52, 0.03)
+    safeRamp(this.fxReverb.wet, clampNum(fx.reverb.amount, 0, 1, 0) * 0.82, 0.04)
   }
 
   // ==================== TRANSPORT & SEQUENCER ====================
