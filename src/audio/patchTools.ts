@@ -30,6 +30,7 @@ export function morphSynthParams(a: SynthParams, b: SynthParams, t: number): Syn
     detune: Math.round(lerp(a.detune, b.detune, m)),
     subLevel: Number(lerp(a.subLevel, b.subLevel, m).toFixed(2)),
     noiseLevel: Number(lerp(a.noiseLevel, b.noiseLevel, m).toFixed(2)),
+    sampleStart: Number(lerp(a.sampleStart ?? 0, b.sampleStart ?? 0, m).toFixed(2)),
     fmHarmonicity: Number(lerp(a.fmHarmonicity, b.fmHarmonicity, m).toFixed(2)),
     fmModIndex: Number(lerp(a.fmModIndex, b.fmModIndex, m).toFixed(2)),
     filterCutoff: Math.round(lerpLog(a.filterCutoff, b.filterCutoff, m)),

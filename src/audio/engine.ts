@@ -20,6 +20,13 @@ interface ActiveVoice {
   stop: (fadeSec?: number) => void
 }
 
+interface ActiveSampleSynthVoice {
+  note: string
+  source: AudioBufferSourceNode
+  gainNode: GainNode
+  release: (when?: number) => void
+}
+
 export interface PadPlayheadInfo {
   padId: string
   progress: number
@@ -65,6 +72,7 @@ class KolaAudioEngine {
   private buffers = new Map<string, AudioBuffer>()
   private reversedCache = new Map<string, AudioBuffer>()
   private activeVoices: ActiveVoice[] = []
+  private activeSampleSynthVoices: ActiveSampleSynthVoice[] = []
 
   // Buses & Master Perform FX
   private samplerBus!: Tone.Gain
@@ -330,10 +338,12 @@ class KolaAudioEngine {
     if (!buffer) {
       this.buffers.delete(padId)
       this.reversedCache.delete(padId)
+      this.reversedCache.delete(`ss:${padId}`)
       return
     }
     this.buffers.set(padId, buffer)
     this.reversedCache.delete(padId)
+    this.reversedCache.delete(`ss:${padId}`)
   }
 
   getPadBuffer(padId: string): AudioBuffer | undefined {
@@ -736,12 +746,133 @@ class KolaAudioEngine {
     }
   }
 
+  private getSampleSynthBuffer(padId: string, reverse: boolean): AudioBuffer | null {
+    const raw =
+      this.buffers.get(padId) ??
+      this.buffers.get('B0') ??
+      this.buffers.values().next().value
+    if (!raw) return null
+    if (!reverse) return raw
+    const cacheKey = `ss:${padId}`
+    let rev = this.reversedCache.get(cacheKey)
+    if (!rev) {
+      rev = reverseAudioBuffer(this.getRawContext(), raw)
+      this.reversedCache.set(cacheKey, rev)
+    }
+    return rev
+  }
+
+  private triggerSampleSynthAttack(
+    note: string,
+    velocity = 0.85,
+    time?: number,
+    autoReleaseDurSec?: number
+  ): void {
+    const p = this.currentSynthParams
+    if (!p) return
+    const padId = p.samplePadId ?? 'B0'
+    const buf = this.getSampleSynthBuffer(padId, !!p.sampleReverse)
+    if (!buf) return
+
+    const ctx = this.getRawContext()
+    const now = time !== undefined ? Math.max(ctx.currentTime, time) : ctx.currentTime
+
+    // Steal oldest voice if polyphony cap reached
+    while (this.activeSampleSynthVoices.length >= 12) {
+      const oldest = this.activeSampleSynthVoices.shift()
+      oldest?.release(now)
+    }
+
+    const source = ctx.createBufferSource()
+    source.buffer = buf
+
+    const targetMidi = Tone.Frequency(note).toMidi()
+    const rootMidi = Tone.Frequency(p.sampleRootNote || 'C3').toMidi()
+    const detuneSemi = clampNum(p.detune, -100, 100, 0) / 100
+    const playbackRate = Math.max(0.125, Math.min(8, Math.pow(2, (targetMidi - rootMidi + detuneSemi) / 12)))
+    source.playbackRate.setValueAtTime(playbackRate, now)
+
+    const bufDur = buf.duration
+    const startRatio = clampNum(p.sampleStart, 0, 0.78, 0)
+    const startSec = Math.max(0, Math.min(bufDur - 0.03, startRatio * bufDur))
+
+    if (p.sampleLoop && bufDur > 0.15) {
+      source.loop = true
+      source.loopStart = Math.min(bufDur - 0.08, startSec + (bufDur - startSec) * 0.08)
+      source.loopEnd = Math.max(source.loopStart + 0.04, bufDur * 0.94)
+    }
+
+    const attack = clampNum(p.attack, 0.003, 2.5, 0.015)
+    const decay = clampNum(p.decay, 0.02, 3.0, 0.45)
+    const sustain = clampNum(p.sustain, 0.01, 1, 0.7)
+    const release = clampNum(p.release, 0.03, 3.5, 0.5)
+
+    const peakGain = Math.max(0.05, velocity * 0.95)
+    const sustainGain = Math.max(0.0005, peakGain * sustain)
+
+    const gainNode = ctx.createGain()
+    gainNode.gain.setValueAtTime(0.0001, now)
+    gainNode.gain.linearRampToValueAtTime(peakGain, now + attack)
+    gainNode.gain.exponentialRampToValueAtTime(sustainGain, now + attack + decay)
+
+    source.connect(gainNode)
+    const synthHpfInput = this.synthHpf.input as unknown as AudioNode
+    gainNode.connect(synthHpfInput)
+
+    let released = false
+    const releaseVoice = (when?: number) => {
+      if (released) return
+      released = true
+      const t = when !== undefined ? Math.max(ctx.currentTime, when) : ctx.currentTime
+      try {
+        gainNode.gain.cancelScheduledValues(t)
+        gainNode.gain.setValueAtTime(Math.max(0.0002, gainNode.gain.value || sustainGain), t)
+        gainNode.gain.exponentialRampToValueAtTime(0.0001, t + release)
+        source.stop(t + release + 0.02)
+      } catch {
+        // already stopped
+      }
+      this.activeSampleSynthVoices = this.activeSampleSynthVoices.filter((v) => v.source !== source)
+    }
+
+    const voice: ActiveSampleSynthVoice = {
+      note,
+      source,
+      gainNode,
+      release: releaseVoice,
+    }
+
+    source.onended = () => {
+      released = true
+      this.activeSampleSynthVoices = this.activeSampleSynthVoices.filter((v) => v.source !== source)
+      try {
+        source.disconnect()
+        gainNode.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+
+    this.activeSampleSynthVoices.push(voice)
+    source.start(now, startSec)
+
+    if (autoReleaseDurSec !== undefined) {
+      releaseVoice(now + Math.max(0.04, autoReleaseDurSec))
+    }
+  }
+
+  private triggerSampleSynthRelease(note: string, time?: number): void {
+    const matches = this.activeSampleSynthVoices.filter((v) => v.note === note)
+    matches.forEach((v) => v.release(time))
+  }
+
   private triggerEngineAttack(note: string, velocity = 0.85, time?: number): void {
     if (!this.initialized || !this.currentSynthParams) return
     const p = this.currentSynthParams
     const t = time ?? Tone.now()
 
-    if (p.engine === 'poly') this.polySynth.triggerAttack(note, t, velocity)
+    if (p.engine === 'sampler') this.triggerSampleSynthAttack(note, velocity, t)
+    else if (p.engine === 'poly') this.polySynth.triggerAttack(note, t, velocity)
     else if (p.engine === 'fm') this.fmSynth.triggerAttack(note, t, velocity)
     else if (p.engine === 'duo') this.duoSynth.triggerAttack(note, t, velocity)
     else this.monoSynth.triggerAttack(note, t, velocity)
@@ -760,7 +891,8 @@ class KolaAudioEngine {
     const p = this.currentSynthParams
     const t = time ?? Tone.now()
 
-    if (p.engine === 'poly') this.polySynth.triggerRelease(note, t)
+    if (p.engine === 'sampler') this.triggerSampleSynthRelease(note, t)
+    else if (p.engine === 'poly') this.polySynth.triggerRelease(note, t)
     else if (p.engine === 'fm') this.fmSynth.triggerRelease(note, t)
     else if (p.engine === 'duo') this.duoSynth.triggerRelease(note, t)
     else this.monoSynth.triggerRelease(t)
@@ -779,7 +911,10 @@ class KolaAudioEngine {
     const p = this.currentSynthParams
     const t = time ?? Tone.now()
 
-    if (p.engine === 'poly') this.polySynth.triggerAttackRelease(note, duration, t, velocity)
+    if (p.engine === 'sampler') {
+      const durSec = typeof duration === 'number' ? duration : Tone.Time(duration).toSeconds()
+      this.triggerSampleSynthAttack(note, velocity, t, durSec)
+    } else if (p.engine === 'poly') this.polySynth.triggerAttackRelease(note, duration, t, velocity)
     else if (p.engine === 'fm') this.fmSynth.triggerAttackRelease(note, duration, t, velocity)
     else if (p.engine === 'duo') this.duoSynth.triggerAttackRelease(note, duration, t, velocity)
     else this.monoSynth.triggerAttackRelease(note, duration, t, velocity)
@@ -822,6 +957,7 @@ class KolaAudioEngine {
     if (!this.initialized) return
     this.arpHeldNotes = []
     this.stopArpLoop()
+    ;[...this.activeSampleSynthVoices].forEach((v) => v.release())
     this.polySynth.releaseAll()
     this.fmSynth.releaseAll()
     this.duoSynth.releaseAll()

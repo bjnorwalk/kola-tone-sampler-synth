@@ -27,6 +27,7 @@ interface SamplerViewProps {
   recordingState: { mode: 'idle' | 'mic' | 'resample' | 'synth'; targetPadId: string | null }
   onPadDown: (pad: PadData, pitchOffset?: number) => void
   onPadUp: (pad: PadData) => void
+  onSendPadToSynth: (pad: PadData) => void
   onUpdatePad: (padId: string, patch: Partial<PadData>) => void
   onAutoChop: (padId: string, slices: number) => void
   onCropTrim: (padId: string) => void
@@ -51,6 +52,7 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
   recordingState,
   onPadDown,
   onPadUp,
+  onSendPadToSynth,
   onUpdatePad,
   onAutoChop,
   onCropTrim,
@@ -383,6 +385,7 @@ export const SamplerView: React.FC<SamplerViewProps> = ({
             playheadProgress={playheads[selectedPad.id] ?? null}
             onUpdatePad={(patch) => onUpdatePad(selectedPad.id, patch)}
             onTriggerPad={(pitchOffset) => onPadDown(selectedPad, pitchOffset)}
+            onSendPadToSynth={() => onSendPadToSynth(selectedPad)}
             onAutoChop={(slices) => onAutoChop(selectedPad.id, slices)}
             onCropTrim={() => onCropTrim(selectedPad.id)}
             onNormalize={() => onNormalize(selectedPad.id)}

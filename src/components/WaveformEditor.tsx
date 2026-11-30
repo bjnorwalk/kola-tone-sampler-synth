@@ -8,6 +8,7 @@ import {
   Play,
   Crop,
   Piano,
+  AudioWaveform,
 } from 'lucide-react'
 import type { PadData, PadPlayMode } from '../types/audio'
 import { RotaryKnob } from './RotaryKnob'
@@ -17,6 +18,7 @@ interface WaveformEditorProps {
   playheadProgress: number | null
   onUpdatePad: (patch: Partial<PadData>) => void
   onTriggerPad: (pitchOffset?: number) => void
+  onSendPadToSynth: () => void
   onAutoChop: (slices: number) => void
   onCropTrim: () => void
   onNormalize: () => void
@@ -45,6 +47,7 @@ export const WaveformEditor: React.FC<WaveformEditorProps> = ({
   playheadProgress,
   onUpdatePad,
   onTriggerPad,
+  onSendPadToSynth,
   onAutoChop,
   onCropTrim,
   onNormalize,
@@ -219,6 +222,15 @@ export const WaveformEditor: React.FC<WaveformEditorProps> = ({
             title="Play selected sample chromatically"
           >
             <Piano className="h-3.5 w-3.5" /> KEYS
+          </button>
+          <button
+            type="button"
+            disabled={!pad.hasSample}
+            onClick={onSendPadToSynth}
+            className="flex items-center gap-1 rounded-lg border border-[#2CEAA3]/30 bg-[#2CEAA3]/15 px-2 py-1 text-xs font-bold text-[#2CEAA3] transition hover:bg-[#2CEAA3]/25 disabled:opacity-35"
+            title="Play this pad polyphonically inside the OP-1 Sample-Synth with Juno Filter, Chorus & Strudel"
+          >
+            <AudioWaveform className="h-3.5 w-3.5" /> → SYNTH
           </button>
           <button
             type="button"

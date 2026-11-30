@@ -26,7 +26,7 @@ export interface PadData {
   peaks: number[]
 }
 
-export type SynthEngineType = 'poly' | 'fm' | 'duo' | 'mono'
+export type SynthEngineType = 'poly' | 'fm' | 'duo' | 'mono' | 'sampler'
 
 export type SynthOscType =
   | 'sawtooth'
@@ -71,6 +71,11 @@ export interface SynthParams {
   detune: number
   subLevel: number // 0..1 (-1 octave sub oscillator, Juno-106 / SH-101 style)
   noiseLevel: number // 0..1 (analog noise layer)
+  samplePadId?: string // Pad ID used when engine === 'sampler' (e.g. 'B0' Aeoner Lo-Fi Piano)
+  sampleRootNote?: string // Native pitch of the sample (e.g. 'C3', 'F3')
+  sampleStart?: number // 0..0.75 normalized sample start offset
+  sampleLoop?: boolean // Loop sustain while held
+  sampleReverse?: boolean // Reverse sample playback
   fmHarmonicity: number
   fmModIndex: number
   hpfLevel: 0 | 1 | 2 | 3 // Juno-106 4-position HPF

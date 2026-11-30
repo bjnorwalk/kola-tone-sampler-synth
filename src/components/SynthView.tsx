@@ -79,7 +79,10 @@ const ENGINES: { id: SynthEngineType; label: string; desc: string }[] = [
   { id: 'fm', label: 'DX FM', desc: 'Tone.FMSynth' },
   { id: 'duo', label: 'NV-1 DUO', desc: 'Tone.AMSynth' },
   { id: 'mono', label: '303 / 101', desc: 'Mono Acid' },
+  { id: 'sampler', label: 'OP-1 SAMPLE', desc: 'Hybrid Sampler' },
 ]
+
+const SAMPLE_ROOT_OPTIONS = ['C2', 'F2', 'A2', 'C3', 'D3', 'F3', 'G3', 'A3', 'C4']
 
 const OSCS: { id: SynthOscType; label: string }[] = [
   { id: 'sawtooth', label: 'SAW' },
@@ -131,8 +134,23 @@ export const SynthView: React.FC<SynthViewProps> = ({
   const [holdLatch, setHoldLatch] = useState(false)
   const [pitchWheelVal, setPitchWheelVal] = useState(0) // -2..2
   const [modWheelVal, setModWheelVal] = useState(0) // 0..1
-  const [morphPatchA, setMorphPatchA] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] }))
-  const [morphPatchB, setMorphPatchB] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[14] })) // TB-303 Acid Squelch
+  const loadedPadsOrdered = useMemo(() => {
+    const bankOrder: Record<string, number> = { B: 0, D: 1, C: 2, A: 3 }
+    return pads
+      .filter((p) => p.hasSample)
+      .sort((a, b) => (bankOrder[a.bank] - bankOrder[b.bank]) || (a.index - b.index))
+  }, [pads])
+
+  const activeSamplePad = useMemo(
+    () =>
+      pads.find((p) => p.id === (params.samplePadId ?? 'B0')) ??
+      loadedPadsOrdered[0] ??
+      null,
+    [pads, params.samplePadId, loadedPadsOrdered]
+  )
+
+  const [morphPatchA, setMorphPatchA] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[6] })) // Juno-106 Brass Pad
+  const [morphPatchB, setMorphPatchB] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] })) // OP-1 Lo-Fi Piano
   const [morphAmount, setMorphAmount] = useState<number>(0)
 
   const pitchRef = useRef<HTMLDivElement | null>(null)
@@ -276,27 +294,33 @@ export const SynthView: React.FC<SynthViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Tone.js Architecture Switcher */}
           <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#121110] p-1">
-            {ENGINES.map((eng) => (
-              <button
-                key={eng.id}
-                type="button"
-                onClick={() => onChangeParams({ engine: eng.id })}
-                className={`rounded-lg px-2.5 py-1.5 text-left transition ${
-                  params.engine === eng.id
-                    ? 'bg-[#FFB020] text-[#141312] shadow'
-                    : 'text-[#9C9489] hover:bg-white/5 hover:text-white'
-                }`}
-              >
-                <div className="text-[11px] font-extrabold leading-none">{eng.label}</div>
-                <div
-                  className={`font-mono-tech mt-0.5 text-[9px] leading-none ${
-                    params.engine === eng.id ? 'text-black/70' : 'text-[#69625A]'
+            {ENGINES.map((eng) => {
+              const active = params.engine === eng.id
+              const isSampler = eng.id === 'sampler'
+              return (
+                <button
+                  key={eng.id}
+                  type="button"
+                  onClick={() => onChangeParams({ engine: eng.id })}
+                  className={`rounded-lg px-2.5 py-1.5 text-left transition ${
+                    active
+                      ? isSampler
+                        ? 'bg-[#2CEAA3] text-[#11100F] shadow-[0_0_12px_rgba(44,234,163,0.4)]'
+                        : 'bg-[#FFB020] text-[#141312] shadow'
+                      : 'text-[#9C9489] hover:bg-white/5 hover:text-white'
                   }`}
                 >
-                  {eng.desc}
-                </div>
-              </button>
-            ))}
+                  <div className="text-[11px] font-extrabold leading-none">{eng.label}</div>
+                  <div
+                    className={`font-mono-tech mt-0.5 text-[9px] leading-none ${
+                      active ? 'text-black/70' : 'text-[#69625A]'
+                    }`}
+                  >
+                    {eng.desc}
+                  </div>
+                </button>
+              )
+            })}
           </div>
 
           {/* SynthLib Visual Patch Vault Launcher + Stepper + Save/Share */}
@@ -483,84 +507,236 @@ export const SynthView: React.FC<SynthViewProps> = ({
 
         {/* JUNO-106 × VIKTOR NV-1 × ROLAND50 TACTILE SLIDER FACEPLATE */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-          {/* 01 // DCO + SUB + NOISE MIXER (106.js / SH-101) */}
-          <div className="flex flex-col gap-2.5 rounded-xl bg-[#141312] p-3 ring-1 ring-white/5">
+          {/* 01 // DCO + SUB OR HYBRID OP-1 SAMPLE-SYNTH */}
+          <div className="flex flex-col gap-2 rounded-xl bg-[#141312] p-3 ring-1 ring-white/5">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-extrabold tracking-widest text-[#FFB020] uppercase">
-                01 // DCO + SUB
+              <span
+                className="text-[10px] font-extrabold tracking-widest uppercase"
+                style={{ color: params.engine === 'sampler' ? '#2CEAA3' : '#FFB020' }}
+              >
+                {params.engine === 'sampler' ? '01 // SAMPLE-SYNTH' : '01 // DCO + SUB'}
               </span>
-              <span className="font-mono-tech text-[9px] text-[#69625A]">106 MIX</span>
+              <span className="font-mono-tech text-[9px] text-[#69625A]">
+                {params.engine === 'sampler' ? 'OP-1 HYBRID' : '106 MIX'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-1">
-              {OSCS.map((osc) => (
-                <button
-                  key={osc.id}
-                  type="button"
-                  onClick={() => onChangeParams({ oscType: osc.id })}
-                  className={`font-mono-tech rounded py-1 text-[9px] font-bold transition ${
-                    params.oscType === osc.id
-                      ? 'bg-[#FFB020] text-[#141312]'
-                      : 'bg-[#23201E] text-[#9C9489] hover:text-white'
-                  }`}
+            {params.engine === 'sampler' ? (
+              <>
+                {/* Sample Pad Picker */}
+                <select
+                  value={params.samplePadId ?? 'B0'}
+                  onChange={(e) => onChangeParams({ samplePadId: e.target.value })}
+                  className="font-mono-tech w-full rounded-lg border border-[#2CEAA3]/30 bg-[#0E0D0C] px-2 py-1 text-[10px] font-bold text-[#2CEAA3] outline-none focus:border-[#2CEAA3]"
+                  title="Choose any pad sample to play polyphonically through the synth"
                 >
-                  {osc.label}
-                </button>
-              ))}
-            </div>
+                  {loadedPadsOrdered.map((pad) => (
+                    <option key={pad.id} value={pad.id} className="bg-[#1B1918] text-[#F5F0E8]">
+                      [{pad.id}] {pad.name}
+                    </option>
+                  ))}
+                </select>
 
-            <div className="mt-auto flex items-end justify-around pt-1">
-              <VerticalFader
-                label="SUB"
-                value={params.subLevel}
-                min={0}
-                max={1}
-                step={0.02}
-                defaultValue={0.3}
-                accent="#FF4D2E"
-                formatValue={(v) => `${Math.round(v * 100)}%`}
-                onChange={(subLevel) => onChangeParams({ subLevel })}
-              />
-              <VerticalFader
-                label="NOISE"
-                value={params.noiseLevel}
-                min={0}
-                max={0.5}
-                step={0.01}
-                defaultValue={0}
-                accent="#F5F0E8"
-                formatValue={(v) => `${Math.round(v * 200)}%`}
-                onChange={(noiseLevel) => onChangeParams({ noiseLevel })}
-              />
-              <VerticalFader
-                label="DETUNE"
-                value={params.detune}
-                min={-50}
-                max={50}
-                step={1}
-                defaultValue={10}
-                accent="#FFB020"
-                formatValue={(v) => `${Math.round(v)}c`}
-                onChange={(detune) => onChangeParams({ detune })}
-              />
-              <VerticalFader
-                label={params.engine === 'mono' ? 'GLIDE' : 'FM IDX'}
-                value={params.engine === 'mono' ? params.glide : params.fmModIndex}
-                min={0}
-                max={params.engine === 'mono' ? 0.25 : 22}
-                step={params.engine === 'mono' ? 0.005 : 0.5}
-                defaultValue={params.engine === 'mono' ? 0.05 : 4}
-                accent="#20C4CB"
-                formatValue={(v) =>
-                  params.engine === 'mono' ? `${Math.round(v * 1000)}m` : v.toFixed(1)
-                }
-                onChange={(val) =>
-                  params.engine === 'mono'
-                    ? onChangeParams({ glide: val })
-                    : onChangeParams({ fmModIndex: val })
-                }
-              />
-            </div>
+                {/* Mini Sample Waveform Preview + Start Offset Line */}
+                <div className="oled-screen relative h-9 w-full overflow-hidden rounded-lg px-1">
+                  {activeSamplePad && activeSamplePad.peaks.length > 0 && (
+                    <svg viewBox="0 0 96 28" preserveAspectRatio="none" className="h-full w-full">
+                      {(params.sampleReverse
+                        ? [...activeSamplePad.peaks].reverse()
+                        : activeSamplePad.peaks
+                      )
+                        .filter((_, idx) => idx % 2 === 0)
+                        .slice(0, 48)
+                        .map((pk, idx) => {
+                          const h = Math.max(2, pk * 24)
+                          const posRatio = idx / 48
+                          const activeRegion = posRatio >= (params.sampleStart ?? 0)
+                          return (
+                            <rect
+                              key={idx}
+                              x={idx * 2}
+                              y={(28 - h) / 2}
+                              width={1.3}
+                              height={h}
+                              rx={0.5}
+                              fill={activeRegion ? '#2CEAA3' : 'rgba(255,255,255,0.18)'}
+                            />
+                          )
+                        })}
+                    </svg>
+                  )}
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#FFB020] shadow-[0_0_6px_#FFB020]"
+                    style={{ left: `${(params.sampleStart ?? 0) * 100}%` }}
+                  />
+                </div>
+
+                {/* LOOP / REV / ROOT Row */}
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onChangeParams({ sampleLoop: !params.sampleLoop })}
+                      className={`font-mono-tech rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                        params.sampleLoop
+                          ? 'bg-[#2CEAA3] text-[#11100F]'
+                          : 'bg-[#23201E] text-[#9C9489] hover:text-white'
+                      }`}
+                    >
+                      LOOP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeParams({ sampleReverse: !params.sampleReverse })}
+                      className={`font-mono-tech rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                        params.sampleReverse
+                          ? 'bg-[#FF4D2E] text-white'
+                          : 'bg-[#23201E] text-[#9C9489] hover:text-white'
+                      }`}
+                    >
+                      REV
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1 rounded bg-[#1D1B1A] px-1.5 py-0.5">
+                    <span className="font-mono-tech text-[8px] text-[#9C9489]">ROOT</span>
+                    <select
+                      value={params.sampleRootNote ?? 'C3'}
+                      onChange={(e) => onChangeParams({ sampleRootNote: e.target.value })}
+                      className="font-mono-tech bg-transparent text-[9px] font-bold text-[#FFB020] outline-none"
+                    >
+                      {SAMPLE_ROOT_OPTIONS.map((rn) => (
+                        <option key={rn} value={rn} className="bg-[#1B1918]">
+                          {rn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="mt-auto flex items-end justify-around pt-0.5">
+                  <VerticalFader
+                    label="START"
+                    value={params.sampleStart ?? 0}
+                    min={0}
+                    max={0.75}
+                    step={0.01}
+                    defaultValue={0}
+                    height={82}
+                    accent="#2CEAA3"
+                    formatValue={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(sampleStart) => onChangeParams({ sampleStart })}
+                  />
+                  <VerticalFader
+                    label="SUB"
+                    value={params.subLevel}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0.15}
+                    height={82}
+                    accent="#FF4D2E"
+                    formatValue={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(subLevel) => onChangeParams({ subLevel })}
+                  />
+                  <VerticalFader
+                    label="NOISE"
+                    value={params.noiseLevel}
+                    min={0}
+                    max={0.5}
+                    step={0.01}
+                    defaultValue={0}
+                    height={82}
+                    accent="#F5F0E8"
+                    formatValue={(v) => `${Math.round(v * 200)}%`}
+                    onChange={(noiseLevel) => onChangeParams({ noiseLevel })}
+                  />
+                  <VerticalFader
+                    label="TUNE"
+                    value={params.detune}
+                    min={-100}
+                    max={100}
+                    step={1}
+                    defaultValue={0}
+                    height={82}
+                    accent="#FFB020"
+                    formatValue={(v) => `${Math.round(v)}c`}
+                    onChange={(detune) => onChangeParams({ detune })}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-1">
+                  {OSCS.map((osc) => (
+                    <button
+                      key={osc.id}
+                      type="button"
+                      onClick={() => onChangeParams({ oscType: osc.id })}
+                      className={`font-mono-tech rounded py-1 text-[9px] font-bold transition ${
+                        params.oscType === osc.id
+                          ? 'bg-[#FFB020] text-[#141312]'
+                          : 'bg-[#23201E] text-[#9C9489] hover:text-white'
+                      }`}
+                    >
+                      {osc.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-auto flex items-end justify-around pt-1">
+                  <VerticalFader
+                    label="SUB"
+                    value={params.subLevel}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0.3}
+                    accent="#FF4D2E"
+                    formatValue={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(subLevel) => onChangeParams({ subLevel })}
+                  />
+                  <VerticalFader
+                    label="NOISE"
+                    value={params.noiseLevel}
+                    min={0}
+                    max={0.5}
+                    step={0.01}
+                    defaultValue={0}
+                    accent="#F5F0E8"
+                    formatValue={(v) => `${Math.round(v * 200)}%`}
+                    onChange={(noiseLevel) => onChangeParams({ noiseLevel })}
+                  />
+                  <VerticalFader
+                    label="DETUNE"
+                    value={params.detune}
+                    min={-50}
+                    max={50}
+                    step={1}
+                    defaultValue={10}
+                    accent="#FFB020"
+                    formatValue={(v) => `${Math.round(v)}c`}
+                    onChange={(detune) => onChangeParams({ detune })}
+                  />
+                  <VerticalFader
+                    label={params.engine === 'mono' ? 'GLIDE' : 'FM IDX'}
+                    value={params.engine === 'mono' ? params.glide : params.fmModIndex}
+                    min={0}
+                    max={params.engine === 'mono' ? 0.25 : 22}
+                    step={params.engine === 'mono' ? 0.005 : 0.5}
+                    defaultValue={params.engine === 'mono' ? 0.05 : 4}
+                    accent="#20C4CB"
+                    formatValue={(v) =>
+                      params.engine === 'mono' ? `${Math.round(v * 1000)}m` : v.toFixed(1)
+                    }
+                    onChange={(val) =>
+                      params.engine === 'mono'
+                        ? onChangeParams({ glide: val })
+                        : onChangeParams({ fmModIndex: val })
+                    }
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           {/* 02 // JUNO HPF + 24dB LADDER VCF */}

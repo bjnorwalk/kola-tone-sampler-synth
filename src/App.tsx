@@ -102,8 +102,10 @@ export function App() {
   const [playheads, setPlayheads] = useState<Record<string, number>>({})
   const [triggeredPadIds, setTriggeredPadIds] = useState<Record<string, boolean>>({})
 
-  // Synth State
-  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] }))
+  // Synth State (default to Juno-106 Brass Pad)
+  const [synthParams, setSynthParams] = useState<SynthParams>(() => ({
+    ...(SYNTH_PRESETS.find((p) => p.presetName === 'Juno-106 Brass Pad') ?? SYNTH_PRESETS[0]),
+  }))
   const [userPresets, setUserPresets] = useState<SynthParams[]>(() => {
     try {
       const saved = localStorage.getItem('kola-tone-user-patches-v1')
@@ -344,6 +346,27 @@ export function App() {
       setSelectedPadId(padId)
     },
     []
+  )
+
+  const handleSendPadToSynth = useCallback(
+    (pad: PadData) => {
+      if (!pad.hasSample) return
+      setSynthParams((prev) => ({
+        ...prev,
+        presetName: `SAMPLE: ${pad.name}`,
+        synthModel: 'OP-1 Field',
+        engine: 'sampler',
+        samplePadId: pad.id,
+        sampleRootNote: 'C3',
+        sampleStart: pad.trimStart,
+        sampleLoop: pad.playMode === 'loop',
+        sampleReverse: pad.reverse,
+        detune: 0,
+      }))
+      setMode('synth')
+      showToast(`Loaded "${pad.name}" (${pad.id}) into OP-1 Sample-Synth!`)
+    },
+    [showToast]
   )
 
   // Trigger pad (with optional live overdub into sequencer!)
@@ -1310,6 +1333,7 @@ export function App() {
               recordingState={recordingState}
               onPadDown={handlePadDown}
               onPadUp={handlePadUp}
+              onSendPadToSynth={handleSendPadToSynth}
               onUpdatePad={handleUpdatePad}
               onAutoChop={handleAutoChop}
               onCropTrim={handleCropTrim}
