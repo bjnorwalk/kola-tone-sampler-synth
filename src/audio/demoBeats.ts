@@ -19,7 +19,7 @@ export interface DemoBeatPreset {
   name: string
   bpm: number
   swing: number
-  synthPresetIndex: number
+  synthPresetName: string
   pattern: PatternData
 }
 
@@ -28,7 +28,7 @@ export const DEMO_BEATS: DemoBeatPreset[] = [
     name: 'BOOM BAP 92',
     bpm: 92,
     swing: 0.28,
-    synthPresetIndex: 3, // Lo-Fi Rhodes
+    synthPresetName: 'Lo-Fi Rhodes',
     pattern: {
       id: 0,
       name: 'BOOM BAP 92',
@@ -55,7 +55,7 @@ export const DEMO_BEATS: DemoBeatPreset[] = [
     name: 'LO-FI MIDNIGHT',
     bpm: 82,
     swing: 0.36,
-    synthPresetIndex: 0, // Warm Juno Pad
+    synthPresetName: 'Juno-106 Brass Pad',
     pattern: {
       id: 1,
       name: 'LO-FI MIDNIGHT',
@@ -81,7 +81,7 @@ export const DEMO_BEATS: DemoBeatPreset[] = [
     name: 'UK GARAGE 130',
     bpm: 130,
     swing: 0.44,
-    synthPresetIndex: 1, // 808 Sub Glide
+    synthPresetName: 'SH-101 Sub Bass',
     pattern: {
       id: 2,
       name: 'UK GARAGE 130',
@@ -107,7 +107,7 @@ export const DEMO_BEATS: DemoBeatPreset[] = [
     name: 'ACID ELECTRO',
     bpm: 124,
     swing: 0.08,
-    synthPresetIndex: 2, // Acid 303 Squelch
+    synthPresetName: 'TB-303 Acid Squelch',
     pattern: {
       id: 3,
       name: 'ACID ELECTRO',

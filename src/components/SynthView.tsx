@@ -13,6 +13,8 @@ import {
   Lock,
   Unlock,
   GitCompare,
+  Library,
+  Share2,
 } from 'lucide-react'
 import {
   NOTES_ORDER,
@@ -26,14 +28,15 @@ import {
   type SynthEngineType,
   type SynthOscType,
   type SynthParams,
-  type SynthPatchCategory,
 } from '../types/audio'
 import { SYNTH_PRESETS } from '../audio/synthPresets'
 import { STRUDEL_PRESETS } from '../audio/strudelMini'
+import { morphSynthParams } from '../audio/patchTools'
 import { RotaryKnob } from './RotaryKnob'
 import { VerticalFader } from './VerticalFader'
 import { XYPad } from './XYPad'
 import { OledVisualizer } from './OledVisualizer'
+import { PatchVaultModal } from './PatchVaultModal'
 
 interface SynthViewProps {
   params: SynthParams
@@ -41,6 +44,15 @@ interface SynthViewProps {
   onSelectPreset: (preset: SynthParams) => void
   userPresets: SynthParams[]
   onSaveUserPreset: (name: string) => void
+  onDeleteUserPreset: (name: string) => void
+  favorites: Set<string>
+  onToggleFavorite: (name: string) => void
+  auditioningName: string | null
+  onAuditionPatch: (patch: SynthParams) => void
+  onStopAudition: () => void
+  onShareCurrentPatch: () => void
+  onExportBank: () => void
+  onImportBankFile: (file: File) => void
   activeNotes: Set<string>
   onNoteOn: (note: string) => void
   onNoteOff: (note: string) => void
@@ -78,16 +90,6 @@ const OSCS: { id: SynthOscType; label: string }[] = [
   { id: 'sine', label: 'SIN' },
 ]
 
-const CATEGORIES: ('ALL' | SynthPatchCategory)[] = [
-  'ALL',
-  'BASS',
-  'KEYS',
-  'PAD',
-  'LEAD',
-  'PLUCK',
-  'ACID',
-]
-
 const KEYBOARD_SHORTHAND = ['A', 'W', 'S', 'E', 'D', 'F', 'T', 'G', 'Y', 'H', 'U', 'J', 'K']
 
 export const SynthView: React.FC<SynthViewProps> = ({
@@ -96,6 +98,15 @@ export const SynthView: React.FC<SynthViewProps> = ({
   onSelectPreset,
   userPresets,
   onSaveUserPreset,
+  onDeleteUserPreset,
+  favorites,
+  onToggleFavorite,
+  auditioningName,
+  onAuditionPatch,
+  onStopAudition,
+  onShareCurrentPatch,
+  onExportBank,
+  onImportBankFile,
   activeNotes,
   onNoteOn,
   onNoteOff,
@@ -116,11 +127,13 @@ export const SynthView: React.FC<SynthViewProps> = ({
   onBounceStrudelToPad,
 }) => {
   const [pointerDown, setPointerDown] = useState(false)
-  const [selectedCategory, setSelectedCategory] = useState<'ALL' | SynthPatchCategory>('ALL')
+  const [vaultOpen, setVaultOpen] = useState(false)
   const [holdLatch, setHoldLatch] = useState(false)
   const [pitchWheelVal, setPitchWheelVal] = useState(0) // -2..2
   const [modWheelVal, setModWheelVal] = useState(0) // 0..1
-  const [abSnapshot, setAbSnapshot] = useState<SynthParams | null>(null)
+  const [morphPatchA, setMorphPatchA] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[0] }))
+  const [morphPatchB, setMorphPatchB] = useState<SynthParams>(() => ({ ...SYNTH_PRESETS[14] })) // TB-303 Acid Squelch
+  const [morphAmount, setMorphAmount] = useState<number>(0)
 
   const pitchRef = useRef<HTMLDivElement | null>(null)
   const modRef = useRef<HTMLDivElement | null>(null)
@@ -130,13 +143,25 @@ export const SynthView: React.FC<SynthViewProps> = ({
     [userPresets]
   )
 
-  const filteredPresets = useMemo(
-    () =>
-      selectedCategory === 'ALL'
-        ? allPresets
-        : allPresets.filter((p) => p.category === selectedCategory),
-    [allPresets, selectedCategory]
-  )
+  const stepPreset = (dir: -1 | 1) => {
+    const idx = allPresets.findIndex((p) => p.presetName === params.presetName)
+    const nextIdx = idx === -1 ? 0 : (idx + dir + allPresets.length) % allPresets.length
+    const next = allPresets[nextIdx]
+    setMorphPatchA({ ...next })
+    setMorphAmount(0)
+    onSelectPreset(next)
+  }
+
+  const handleSelectBasePatch = (patch: SynthParams) => {
+    setMorphPatchA({ ...patch })
+    setMorphAmount(0)
+    onSelectPreset(patch)
+  }
+
+  const handleMorphChange = (val: number) => {
+    setMorphAmount(val)
+    onSelectPreset(morphSynthParams(morphPatchA, morphPatchB, val))
+  }
 
   const keys = useMemo(() => {
     const result: { note: string; name: NoteName; isBlack: boolean; inScale: boolean; keyHint?: string }[] = []
@@ -214,16 +239,6 @@ export const SynthView: React.FC<SynthViewProps> = ({
     })
   }
 
-  const handleToggleAB = () => {
-    if (!abSnapshot) {
-      setAbSnapshot({ ...params })
-    } else {
-      const current = { ...params }
-      onSelectPreset(abSnapshot)
-      setAbSnapshot(current)
-    }
-  }
-
   const handleSavePatch = () => {
     const label = window.prompt('Save custom SynthLib patch as:', `${params.presetName} *`)
     if (label && label.trim()) {
@@ -284,48 +299,52 @@ export const SynthView: React.FC<SynthViewProps> = ({
             ))}
           </div>
 
-          {/* SynthLib Patch Browser */}
+          {/* SynthLib Visual Patch Vault Launcher + Stepper + Save/Share */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="hidden items-center gap-0.5 rounded-lg bg-[#121110] p-0.5 xl:flex">
-              {CATEGORIES.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(cat)
-                    if (cat !== 'ALL') {
-                      const first = allPresets.find((p) => p.category === cat)
-                      if (first && params.category !== cat) onSelectPreset(first)
-                    }
-                  }}
-                  className={`font-mono-tech rounded px-1.5 py-1 text-[9px] font-bold transition ${
-                    selectedCategory === cat
-                      ? 'bg-[#2CEAA3] text-[#11100F]'
-                      : 'text-[#9C9489] hover:text-white'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            <select
-              value={params.presetName}
-              onChange={(e) => {
-                const found = allPresets.find((p) => p.presetName === e.target.value)
-                if (found) onSelectPreset(found)
-              }}
-              className="font-mono-tech rounded-lg border border-white/10 bg-[#121110] px-2.5 py-1.5 text-xs font-bold text-[#FFB020] outline-none focus:border-[#FFB020]"
+            <button
+              type="button"
+              onClick={() => setVaultOpen(true)}
+              className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FFB020] to-[#FF7A2E] px-3 py-1.5 text-xs font-extrabold text-[#11100F] shadow-[0_0_16px_rgba(255,176,32,0.3)] transition hover:brightness-110"
+              title="Open SynthLib Visual Patch Vault with 42+ presets and live demo audition"
             >
-              {filteredPresets.map((p) => (
-                <option key={p.presetName} value={p.presetName}>
-                  [{p.category ?? 'USR'}] {p.presetName}
-                </option>
-              ))}
-              {!filteredPresets.some((p) => p.presetName === params.presetName) && (
-                <option value={params.presetName}>{params.presetName}</option>
-              )}
-            </select>
+              <Library className="h-3.5 w-3.5" />
+              <span>PATCH VAULT</span>
+              <span className="font-mono-tech rounded bg-black/25 px-1.5 py-0.5 text-[10px]">
+                {allPresets.length}
+              </span>
+            </button>
+
+            <div className="oled-screen flex items-center gap-1 rounded-xl px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() => stepPreset(-1)}
+                className="rounded p-0.5 text-[#9C9489] hover:bg-white/10 hover:text-white"
+                title="Previous Patch"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setVaultOpen(true)}
+                className="flex min-w-[140px] max-w-[190px] flex-col items-start px-1 text-left"
+                title="Click to browse SynthLib patches"
+              >
+                <span className="font-mono-tech truncate text-[11px] font-bold text-[#FFB020]">
+                  {params.presetName}
+                </span>
+                <span className="font-mono-tech text-[8px] text-[#9C9489]">
+                  {params.synthModel ?? 'Custom'} • {params.category ?? 'KEYS'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => stepPreset(1)}
+                className="rounded p-0.5 text-[#9C9489] hover:bg-white/10 hover:text-white"
+                title="Next Patch"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
             <button
               type="button"
@@ -338,15 +357,11 @@ export const SynthView: React.FC<SynthViewProps> = ({
 
             <button
               type="button"
-              onClick={handleToggleAB}
-              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                abSnapshot
-                  ? 'bg-[#3B82F6] text-white'
-                  : 'bg-[#2B2825] text-[#9C9489] hover:bg-[#3A3531] hover:text-white'
-              }`}
-              title={abSnapshot ? 'Swap between A and B patch states' : 'Store A snapshot for A/B compare'}
+              onClick={onShareCurrentPatch}
+              className="flex items-center gap-1 rounded-lg bg-[#2B2825] px-2 py-1.5 text-[11px] font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
+              title="Copy shareable patch URL"
             >
-              <GitCompare className="h-3.5 w-3.5" /> A/B
+              <Share2 className="h-3.5 w-3.5 text-[#2CEAA3]" />
             </button>
 
             <button
@@ -404,6 +419,66 @@ export const SynthView: React.FC<SynthViewProps> = ({
               <Sparkles className="h-3 w-3" /> BOUNCE
             </button>
           </div>
+        </div>
+
+        {/* CONTINUOUS PATCH MORPH BAR (A ↔ B) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#131211] px-3 py-1.5 ring-1 ring-white/5">
+          <div className="flex items-center gap-1.5">
+            <GitCompare className="h-3.5 w-3.5 text-[#3B82F6]" />
+            <span className="font-mono-tech text-[10px] font-extrabold text-[#93C5FD]">
+              MORPH A ⇄ B
+            </span>
+          </div>
+
+          <div className="flex min-w-[240px] flex-1 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMorphPatchA({ ...params })
+                setMorphAmount(0)
+              }}
+              className="font-mono-tech max-w-[130px] truncate rounded bg-[#FFB020]/15 px-2 py-0.5 text-[10px] font-bold text-[#FFB020] hover:bg-[#FFB020]/25"
+              title="Snapshot current sound as Patch A"
+            >
+              A: {morphPatchA.presetName}
+            </button>
+
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={morphAmount}
+              onChange={(e) => handleMorphChange(parseFloat(e.target.value))}
+              className="tactile-range flex-1"
+              aria-label="Patch Morph A to B"
+            />
+
+            <select
+              value={morphPatchB.presetName}
+              onChange={(e) => {
+                const found = allPresets.find((p) => p.presetName === e.target.value)
+                if (found) {
+                  setMorphPatchB({ ...found })
+                  if (morphAmount > 0) {
+                    onSelectPreset(morphSynthParams(morphPatchA, found, morphAmount))
+                  }
+                }
+              }}
+              className="font-mono-tech max-w-[155px] truncate rounded bg-[#3B82F6]/15 px-2 py-0.5 text-[10px] font-bold text-[#93C5FD] outline-none"
+              title="Choose Patch B morph target"
+            >
+              {allPresets.map((p) => (
+                <option key={p.presetName} value={p.presetName} className="bg-[#1B1918] text-[#F5F0E8]">
+                  B: {p.presetName}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <span className="font-mono-tech w-9 text-right text-[10px] font-bold text-[#2CEAA3]">
+            {Math.round(morphAmount * 100)}%
+          </span>
         </div>
 
         {/* JUNO-106 × VIKTOR NV-1 × ROLAND50 TACTILE SLIDER FACEPLATE */}
@@ -1184,6 +1259,31 @@ export const SynthView: React.FC<SynthViewProps> = ({
           </div>
         </div>
       </div>
+      {/* SYNTHLIB VISUAL PATCH VAULT MODAL */}
+      <PatchVaultModal
+        isOpen={vaultOpen}
+        onClose={() => setVaultOpen(false)}
+        factoryPresets={SYNTH_PRESETS}
+        userPresets={userPresets}
+        activePresetName={params.presetName}
+        morphPatchBName={morphPatchB.presetName}
+        favorites={favorites}
+        auditioningName={auditioningName}
+        onToggleFavorite={onToggleFavorite}
+        onSelectPatch={handleSelectBasePatch}
+        onSetMorphPatchB={(patch) => {
+          setMorphPatchB({ ...patch })
+          if (morphAmount > 0) {
+            onSelectPreset(morphSynthParams(morphPatchA, patch, morphAmount))
+          }
+        }}
+        onAuditionPatch={onAuditionPatch}
+        onStopAudition={onStopAudition}
+        onDeleteUserPatch={onDeleteUserPreset}
+        onShareCurrentPatch={onShareCurrentPatch}
+        onExportBank={onExportBank}
+        onImportBankFile={onImportBankFile}
+      />
     </div>
   )
 }

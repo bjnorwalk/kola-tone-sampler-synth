@@ -40,6 +40,14 @@ import {
 import { loadSamplePack, PACK_LABELS } from './audio/userSamplePacks'
 import { SYNTH_PRESETS } from './audio/synthPresets'
 import { STRUDEL_PRESETS } from './audio/strudelMini'
+import {
+  decodePatchFromUrl,
+  encodePatchToShareUrl,
+  exportPatchesJson,
+  parseImportedPatchesJson,
+  playPatchAudition,
+  stopPatchAudition,
+} from './audio/patchTools'
 import { DEMO_BEATS, createEmptyPattern } from './audio/demoBeats'
 import { SamplerView } from './components/SamplerView'
 import { SynthView } from './components/SynthView'
@@ -108,6 +116,15 @@ export function App() {
       return []
     }
   })
+  const [favorites, setFavorites] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('kola-tone-fav-patches-v1')
+      return raw ? new Set(JSON.parse(raw) as string[]) : new Set(['Juno-106 Brass Pad', 'TB-303 Acid Squelch', 'Lo-Fi Rhodes'])
+    } catch {
+      return new Set(['Juno-106 Brass Pad', 'TB-303 Acid Squelch', 'Lo-Fi Rhodes'])
+    }
+  })
+  const [auditioningName, setAuditioningName] = useState<string | null>(null)
   const [activeNotes, setActiveNotes] = useState<Set<string>>(() => new Set())
   const [captureTargetPadId, setCaptureTargetPadId] = useState<string>('D12')
 
@@ -172,6 +189,16 @@ export function App() {
       setAudioStarted(true)
     }
   }, [fxState, masterVol])
+
+  // Load shared SynthLib patch from ?patch=... URL parameter on startup
+  useEffect(() => {
+    const shared = decodePatchFromUrl()
+    if (shared) {
+      setSynthParams(shared)
+      setMode('synth')
+      showToast(`Loaded shared SynthLib patch: "${shared.presetName}"`)
+    }
+  }, [showToast])
 
   // Load user's curated audio packs (A: EP-40 Riddim, B: Aeoner OP-1 Field, C: Snapspack, D: Dub FX + 4 open capture slots)
   useEffect(() => {
@@ -613,7 +640,11 @@ export function App() {
   // Save Custom Patch to Browser SynthLib
   const handleSaveUserPreset = useCallback(
     (name: string) => {
-      const savedPatch: SynthParams = { ...synthParamsRef.current, presetName: name }
+      const savedPatch: SynthParams = {
+        ...synthParamsRef.current,
+        presetName: name,
+        synthModel: synthParamsRef.current.synthModel ?? 'Custom',
+      }
       setUserPresets((prev) => {
         const next = [...prev.filter((p) => p.presetName !== name), savedPatch]
         try {
@@ -625,6 +656,102 @@ export function App() {
       })
       setSynthParams(savedPatch)
       showToast(`Saved "${name}" to SynthLib`)
+    },
+    [showToast]
+  )
+
+  const handleDeleteUserPreset = useCallback(
+    (name: string) => {
+      setUserPresets((prev) => {
+        const next = prev.filter((p) => p.presetName !== name)
+        try {
+          localStorage.setItem('kola-tone-user-patches-v1', JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return next
+      })
+      showToast(`Deleted user patch "${name}"`)
+    },
+    [showToast]
+  )
+
+  const handleToggleFavorite = useCallback((name: string) => {
+    setFavorites((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      try {
+        localStorage.setItem('kola-tone-fav-patches-v1', JSON.stringify([...next]))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }, [])
+
+  const handleAuditionPatch = useCallback(
+    async (patch: SynthParams) => {
+      await bootAudio()
+      setAuditioningName(patch.presetName)
+      playPatchAudition(patch, () => {
+        setAuditioningName(null)
+        audioEngine.applySynthParams(synthParamsRef.current)
+      })
+    },
+    [bootAudio]
+  )
+
+  const handleStopAudition = useCallback(() => {
+    stopPatchAudition()
+    setAuditioningName(null)
+    if (audioEngine.isReady()) {
+      audioEngine.applySynthParams(synthParamsRef.current)
+    }
+  }, [])
+
+  const handleShareCurrentPatch = useCallback(async () => {
+    const url = encodePatchToShareUrl(synthParamsRef.current)
+    try {
+      await navigator.clipboard.writeText(url)
+      showToast(`Copied shareable SynthLib link for "${synthParamsRef.current.presetName}"!`)
+    } catch {
+      window.history.replaceState({}, '', url)
+      showToast('Updated page URL with shareable patch link!')
+    }
+  }, [showToast])
+
+  const handleExportBank = useCallback(() => {
+    const patches = userPresets.length > 0 ? userPresets : [synthParamsRef.current]
+    exportPatchesJson(patches)
+    showToast(`Exported ${patches.length} patch${patches.length === 1 ? '' : 'es'} to JSON`)
+  }, [userPresets, showToast])
+
+  const handleImportBankFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text()
+        const imported = parseImportedPatchesJson(text)
+        if (imported.length === 0) {
+          showToast('No valid patches found in JSON file.')
+          return
+        }
+        setUserPresets((prev) => {
+          const map = new Map(prev.map((p) => [p.presetName, p]))
+          imported.forEach((p) => map.set(p.presetName, p))
+          const next = [...map.values()]
+          try {
+            localStorage.setItem('kola-tone-user-patches-v1', JSON.stringify(next))
+          } catch {
+            // ignore
+          }
+          return next
+        })
+        setSynthParams(imported[0])
+        showToast(`Imported ${imported.length} SynthLib patch${imported.length === 1 ? '' : 'es'}!`)
+      } catch {
+        showToast('Could not parse JSON patch file.')
+      }
     },
     [showToast]
   )
@@ -732,12 +859,14 @@ export function App() {
       if (!demo) return
       setBpm(demo.bpm)
       setSwing(demo.swing)
-      setSynthParams({ ...SYNTH_PRESETS[demo.synthPresetIndex] })
+      const matchedPreset =
+        SYNTH_PRESETS.find((p) => p.presetName === demo.synthPresetName) ?? SYNTH_PRESETS[0]
+      setSynthParams({ ...matchedPreset })
       setPatterns((prev) =>
         prev.map((p, i) => (i === demoIndex ? structuredClone(demo.pattern) : p))
       )
       setActivePatternIndex(demoIndex)
-      showToast(`Loaded "${demo.name}" (${demo.bpm} BPM + ${SYNTH_PRESETS[demo.synthPresetIndex].presetName})`)
+      showToast(`Loaded "${demo.name}" (${demo.bpm} BPM + ${matchedPreset.presetName})`)
     },
     [bootAudio, showToast]
   )
@@ -1205,6 +1334,15 @@ export function App() {
               onSelectPreset={(preset) => setSynthParams({ ...preset })}
               userPresets={userPresets}
               onSaveUserPreset={handleSaveUserPreset}
+              onDeleteUserPreset={handleDeleteUserPreset}
+              favorites={favorites}
+              onToggleFavorite={handleToggleFavorite}
+              auditioningName={auditioningName}
+              onAuditionPatch={handleAuditionPatch}
+              onStopAudition={handleStopAudition}
+              onShareCurrentPatch={handleShareCurrentPatch}
+              onExportBank={handleExportBank}
+              onImportBankFile={handleImportBankFile}
               activeNotes={activeNotes}
               onNoteOn={handleSynthNoteOn}
               onNoteOff={handleSynthNoteOff}

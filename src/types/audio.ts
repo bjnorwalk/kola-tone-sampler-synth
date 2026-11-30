@@ -36,7 +36,19 @@ export type SynthOscType =
   | 'fatsawtooth'
   | 'fatsquare'
 
-export type SynthPatchCategory = 'BASS' | 'KEYS' | 'PAD' | 'LEAD' | 'PLUCK' | 'ACID'
+export type SynthPatchCategory = 'BASS' | 'KEYS' | 'PAD' | 'LEAD' | 'PLUCK' | 'ACID' | 'FX'
+
+export type SynthModelTag =
+  | 'Juno-106'
+  | 'TB-303'
+  | 'SH-101'
+  | 'DX7'
+  | 'Prophet-5'
+  | 'CS-80'
+  | 'Moog'
+  | 'OP-1 Field'
+  | 'Dub Box'
+  | 'Custom'
 
 export type JunoChorusMode = 'off' | 'I' | 'II' | 'I+II'
 
@@ -51,6 +63,9 @@ export type NoteName = 'C' | 'C#' | 'D' | 'D#' | 'E' | 'F' | 'F#' | 'G' | 'G#' |
 export interface SynthParams {
   presetName: string
   category?: SynthPatchCategory
+  synthModel?: SynthModelTag
+  tags?: string[]
+  description?: string
   engine: SynthEngineType
   oscType: SynthOscType
   detune: number
