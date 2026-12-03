@@ -10,6 +10,7 @@ import {
   Link2,
   Plus,
   Download,
+  FileArchive,
 } from 'lucide-react'
 import {
   BANKS,
@@ -18,6 +19,7 @@ import {
   type PatternData,
 } from '../types/audio'
 import { DEMO_BEATS } from '../audio/demoBeats'
+import type { ExportScope } from '../audio/stemExporter'
 
 interface SequencerViewProps {
   patterns: PatternData[]
@@ -50,9 +52,11 @@ interface SequencerViewProps {
   onAddToSongChain: (patternIdx: number) => void
   onRemoveFromSongChain: (chainPos: number) => void
   onClearSongChain: () => void
-  // Master Beat WAV Export
+  // Offline Master WAV & Multitrack Stems Export
   isExportingWav: boolean
-  onExportMasterWav: (bars: 1 | 2 | 4) => void
+  exportStatus: string | null
+  onExportMasterWav: (scope: ExportScope) => void
+  onExportStemsZip: (scope: ExportScope) => void
 }
 
 const MINOR_SCALE_NOTES = ['C', 'D', 'Eb', 'F', 'G', 'Ab', 'Bb']
@@ -88,11 +92,13 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
   onRemoveFromSongChain,
   onClearSongChain,
   isExportingWav,
+  exportStatus,
   onExportMasterWav,
+  onExportStemsZip,
 }) => {
   const [synthRollOctave, setSynthRollOctave] = useState(2)
   const [showAllPads, setShowAllPads] = useState(false)
-  const [exportBars, setExportBars] = useState<1 | 2 | 4>(2)
+  const [exportScope, setExportScope] = useState<ExportScope>('pattern')
   const [stepVelMode, setStepVelMode] = useState<'hi' | 'med' | 'ghost'>('hi')
   const [noteGateSteps, setNoteGateSteps] = useState<1 | 2 | 4>(2)
 
@@ -305,31 +311,53 @@ export const SequencerView: React.FC<SequencerViewProps> = ({
             )}
           </div>
 
-          {/* 1-Click Master Beat WAV Export */}
-          <div className="flex items-center gap-1.5 rounded-xl border border-[#2CEAA3]/25 bg-[#2CEAA3]/10 px-2.5 py-1">
+          {/* Offline Master WAV & Multitrack Stems (.zip) Export */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#2CEAA3]/25 bg-[#2CEAA3]/10 px-2.5 py-1">
             <select
-              value={exportBars}
-              onChange={(e) => setExportBars(Number(e.target.value) as 1 | 2 | 4)}
-              className="font-mono-tech rounded bg-[#141312] px-1.5 py-0.5 text-[10px] font-bold text-[#F5F0E8] outline-none"
+              aria-label="Export Scope"
+              value={exportScope}
+              disabled={isExportingWav}
+              onChange={(e) => setExportScope(e.target.value as ExportScope)}
+              className="font-mono-tech rounded bg-[#141312] px-1.5 py-0.5 text-[10px] font-bold text-[#F5F0E8] outline-none disabled:opacity-50"
             >
-              <option value={1}>1 BAR</option>
-              <option value={2}>2 BARS</option>
-              <option value={4}>4 BARS</option>
+              <option value="pattern">PATTERN P{activePatternIndex + 1}</option>
+              <option value="song" disabled={songChain.length === 0}>
+                SONG CHAIN ({songChain.length})
+              </option>
             </select>
             <button
               type="button"
               disabled={isExportingWav}
-              onClick={() => onExportMasterWav(exportBars)}
-              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+              onClick={() => onExportMasterWav(exportScope)}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition disabled:opacity-60 ${
                 isExportingWav
                   ? 'rec-pulse bg-[#FF4D2E] text-white'
                   : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
               }`}
-              title="Record and download full beat mix (Sampler + Synth + Perform FX) as .WAV"
+              title="Deterministically render Master 16-bit stereo WAV offline"
             >
               <Download className="h-3.5 w-3.5" />
-              {isExportingWav ? 'RENDERING WAV...' : 'EXPORT BEAT .WAV'}
+              MASTER .WAV
             </button>
+            <button
+              type="button"
+              disabled={isExportingWav}
+              onClick={() => onExportStemsZip(exportScope)}
+              className="flex items-center gap-1 rounded-lg bg-[#FFB020] px-2.5 py-1 text-[11px] font-extrabold text-[#11100F] transition hover:bg-[#ffc34d] disabled:opacity-60"
+              title="Render Master + isolated Bank A–D & Synth WAV stems into a .zip archive"
+            >
+              <FileArchive className="h-3.5 w-3.5" />
+              STEMS .ZIP
+            </button>
+            {exportStatus && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="font-mono-tech rounded bg-[#141312]/90 px-2 py-0.5 text-[10px] font-bold text-[#2CEAA3]"
+              >
+                {exportStatus}
+              </span>
+            )}
           </div>
         </div>
       </div>

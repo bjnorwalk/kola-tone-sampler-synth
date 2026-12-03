@@ -9,6 +9,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           tone: ['tone'],
+          react: ['react', 'react-dom'],
+          icons: ['lucide-react'],
         },
       },
     },
