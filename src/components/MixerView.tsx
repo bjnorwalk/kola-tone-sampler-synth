@@ -1,5 +1,5 @@
-import React from 'react'
-import { RotateCcw, Sliders, Volume2 } from 'lucide-react'
+import React, { useState } from 'react'
+import { Download, FileArchive, RotateCcw, Sliders, Volume2 } from 'lucide-react'
 import {
   BANKS,
   type BankId,
@@ -8,6 +8,7 @@ import {
   type MixerState,
   type PadData,
 } from '../types/audio'
+import type { ExportScope } from '../audio/stemExporter'
 import { RotaryKnob } from './RotaryKnob'
 import { VerticalFader } from './VerticalFader'
 import { OledVisualizer } from './OledVisualizer'
@@ -23,6 +24,12 @@ interface MixerViewProps {
   pads: PadData[]
   onUpdatePad: (padId: string, patch: Partial<PadData>) => void
   onAuditionPad: (pad: PadData) => void
+  activePatternIndex?: number
+  songChainLength?: number
+  isExportingWav?: boolean
+  exportStatus?: string | null
+  onExportMasterWav?: (scope: ExportScope) => void
+  onExportStemsZip?: (scope: ExportScope) => void
 }
 
 const CHANNEL_META: { id: MixerChannelId; label: string; sub: string; color: string }[] = [
@@ -44,7 +51,14 @@ export const MixerView: React.FC<MixerViewProps> = ({
   pads,
   onUpdatePad,
   onAuditionPad,
+  activePatternIndex = 0,
+  songChainLength = 0,
+  isExportingWav = false,
+  exportStatus = null,
+  onExportMasterWav,
+  onExportStemsZip,
 }) => {
+  const [exportScope, setExportScope] = useState<ExportScope>('pattern')
   const bankPads = pads.filter((p) => p.bank === activeBank && p.hasSample)
 
   return (
@@ -66,13 +80,69 @@ export const MixerView: React.FC<MixerViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onResetMixer}
-            className="flex items-center gap-1 rounded-lg bg-[#2B2825] px-3 py-1.5 text-xs font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[#FFB020]" /> RESET MIX
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(onExportMasterWav || onExportStemsZip) && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#2CEAA3]/25 bg-[#2CEAA3]/10 px-2.5 py-1">
+                <select
+                  aria-label="Mixer Export Scope"
+                  value={exportScope}
+                  disabled={isExportingWav}
+                  onChange={(e) => setExportScope(e.target.value as ExportScope)}
+                  className="font-mono-tech rounded bg-[#141312] px-1.5 py-0.5 text-[10px] font-bold text-[#F5F0E8] outline-none disabled:opacity-50"
+                >
+                  <option value="pattern">PATTERN P{activePatternIndex + 1}</option>
+                  <option value="song" disabled={songChainLength === 0}>
+                    SONG ({songChainLength})
+                  </option>
+                </select>
+                {onExportMasterWav && (
+                  <button
+                    type="button"
+                    disabled={isExportingWav}
+                    onClick={() => onExportMasterWav(exportScope)}
+                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition disabled:opacity-60 ${
+                      isExportingWav
+                        ? 'rec-pulse bg-[#FF4D2E] text-white'
+                        : 'bg-[#2CEAA3] text-[#11100F] hover:bg-[#49f3b4]'
+                    }`}
+                    title="Render Master stereo WAV with current mute/solo/level/pan routing"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    MASTER .WAV
+                  </button>
+                )}
+                {onExportStemsZip && (
+                  <button
+                    type="button"
+                    disabled={isExportingWav}
+                    onClick={() => onExportStemsZip(exportScope)}
+                    className="flex items-center gap-1 rounded-lg bg-[#FFB020] px-2.5 py-1 text-[11px] font-extrabold text-[#11100F] transition hover:bg-[#ffc34d] disabled:opacity-60"
+                    title="Render isolated Bank A–D, Synth, and Master WAV stems into a .zip archive"
+                  >
+                    <FileArchive className="h-3.5 w-3.5" />
+                    STEMS .ZIP
+                  </button>
+                )}
+                {exportStatus && (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    className="font-mono-tech rounded bg-[#141312]/90 px-2 py-0.5 text-[10px] font-bold text-[#2CEAA3]"
+                  >
+                    {exportStatus}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onResetMixer}
+              className="flex items-center gap-1 rounded-lg bg-[#2B2825] px-3 py-1.5 text-xs font-bold text-[#F5F0E8] hover:bg-[#3A3531]"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[#FFB020]" /> RESET MIX
+            </button>
+          </div>
         </div>
 
         {/* 5 Bus Strips + Master Strip */}
