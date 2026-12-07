@@ -1,6 +1,14 @@
-# KOLA // TONE — Pocket Sampler & Tone.js Synth Workstation
+# KOLA // TONE
 
-A tactile, browser-based beatmaking workstation combining **Koala Sampler–inspired sampling, chopping, sequencing, and live punch-in FX** with a multi-engine **Tone.js synthesizer** and offline PWA support.
+Build a beat from samples and synth notes, mix it in the browser, and export the individual tracks as WAV files. [Play the sampler](https://kola-tone-sampler-synth.vercel.app)
+
+## Try a beat
+
+1. Open **SEQUENCE**, select **BOOM BAP 92** under **DEMO BEATS**, then click **PLAY BEAT**.
+2. Open **MIX** and click **MUTE** on Bank A. The drums drop out and the Lo-Fi Rhodes part keeps playing. Click **MUTE** again to bring the drums back.
+3. Choose **PATTERN P1** and click **STEMS .ZIP**. Unzip the download and compare `Bank_A.wav` and `Synth.wav` with the combined `Master.wav`.
+
+The demo pattern defines each drum hit and synth note. The offline renderer turns those steps and the mixer settings into the exported tracks. [Demo patterns](src/audio/demoBeats.ts) · [WAV and stem renderer](src/audio/stemExporter.ts)
 
 ## Features
 
